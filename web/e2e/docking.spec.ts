@@ -94,6 +94,31 @@ test("dropping a panel back where it sat keeps the order", async ({ page }) => {
   expect(await order()).toEqual(["library", "inspector"]);   // not [inspector, library]
 });
 
+test("a collapsed panel keeps its seat while the others reorder", async ({ page }) => {
+  // three panels on the left, the first of them collapsed to a rail
+  const ws = await page.locator(".dock-workspace").boundingBox();
+  const seats = () => page.locator(".dock-left").evaluate((el) =>
+    Array.from(el.querySelectorAll<HTMLElement>("[data-dock-panel], [data-testid^='restore-']"))
+      .map((c) => c.dataset.dockPanel ?? c.dataset.testid));
+  await drag(page, page.locator('[data-dock-panel="inspector"] .dock-head'),
+             { x: ws!.x + ws!.width * 0.08, y: ws!.y + ws!.height * 0.6 });
+  await drag(page, page.locator('[data-dock-panel="console"] .dock-head'),
+             { x: ws!.x + ws!.width * 0.08, y: ws!.y + ws!.height * 0.85 });
+  expect(await seats()).toEqual(["library", "inspector", "console"]);
+  await page.getByTestId("collapse-library").click();
+
+  // dragging inspector below console: the drop index counts open panels only,
+  // so the collapsed library must not shift the seat the way it once did
+  const cons = await page.locator('[data-dock-panel="console"]').boundingBox();
+  await drag(page, page.locator('[data-dock-panel="inspector"] .dock-head'),
+             { x: cons!.x + 80, y: cons!.y + cons!.height - 4 });
+  // rails render after the open panels; the saved list keeps the real order
+  expect(await seats()).toEqual(["console", "inspector", "restore-library"]);
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("aime.layout.v2") ?? "{}").sides.left);
+  expect(saved).toEqual(["library", "console", "inspector"]);
+});
+
 test("the console's tabs still work wherever it is docked", async ({ page }) => {
   await page.getByRole("button", { name: "Training", exact: true }).click();
   await expect(page.getByTestId("canvas")).toBeVisible();

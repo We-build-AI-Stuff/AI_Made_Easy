@@ -124,12 +124,24 @@ export function useDockState(): DockApi {
 
   const move = useCallback((panel: PanelId, side: Side, index: number) => {
     setLayout((l) => {
-      const sides = { left: [...l.sides.left], right: [...l.sides.right],
-                      bottom: [...l.sides.bottom] };
-      const was = sides[side].indexOf(panel);   // the index counted a list that
-      for (const s of SIDES) sides[s] = sides[s].filter((p) => p !== panel);  // still
-      if (was > -1 && was < index) index -= 1;  // held the dragged panel
-      sides[side].splice(clamp(index, 0, sides[side].length), 0, panel);
+      // The drop index counts open panels; the side's list counts collapsed ones
+      // too. Walk the list until that many open panels have passed: that is the
+      // seat. Nothing outside `l` is touched, so the updater is safe to run
+      // twice (React StrictMode) and always computes the same seat.
+      const full = l.sides[side];
+      let at = 0, open = 0;
+      while (at < full.length && open < index) {
+        if (!l.collapsed[full[at]]) open += 1;
+        at += 1;
+      }
+      const was = full.indexOf(panel);        // the list still holds the panel
+      let seat = at;
+      if (was > -1 && was < at) seat -= 1;    // ...before the seat: take its place
+      const sides: Record<Side, PanelId[]> = { left: [], right: [], bottom: [] };
+      for (const s of SIDES) {                // it leaves every side, not just one
+        sides[s] = (s === side ? full : l.sides[s]).filter((p) => p !== panel);
+      }
+      sides[side].splice(clamp(seat, 0, sides[side].length), 0, panel);
       return { ...l, sides, collapsed: { ...l.collapsed, [panel]: false } };
     });
   }, []);
