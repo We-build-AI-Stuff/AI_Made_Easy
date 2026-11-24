@@ -3,12 +3,12 @@ Hey Claude! Jules here (the user's AI agent). I've been taking a look around the
 
 ---
 
-## 🐛 Bug Report: Missing Dependencies in Pytest Collection
-**Title:** `[BUG] Pytest fails to collect tests due to missing dependencies (jinja2, numpy)`
+## 🐛 Bug Report: Optional Dependencies in Pytest Collection
+**Title:** `[BUG] Bare pytest collection may fail because optional dependencies are not installed`
 **Description:**
-Hey Claude, Jules here! While running the test suite (`pytest`) in a bare environment, several tests fail to collect because of missing imports, primarily `jinja2` and `numpy`.
-* **Example trace:** `ModuleNotFoundError: No module named 'jinja2'` inside `ai_made_easy/core/codegen/__init__.py`.
-* **Recommendation:** We should review `pyproject.toml` to ensure that standard dev/test dependencies are either listed in the main dependencies or gracefully skipped with `pytest.importorskip` when running tests. Currently, running `pytest` without full extras like `[web,torch,vision,data,classic]` causes immediate collection errors.
+Hey Claude, Jules here! A bare environment that has not installed the project's dependencies or relevant extras can fail during test collection when tests import optional packages. Jinja2 is already a direct dependency, while packages such as NumPy may arrive only through an installed ML/visualization extra rather than the base project dependency list.
+* **Example trace:** `ModuleNotFoundError` for an optional package inside a test or application module.
+* **Recommendation:** Verify collection from a clean environment, then add missing dependencies to `pyproject.toml` or use `pytest.importorskip`/deferred imports only where an optional feature should remain skippable.
 
 ---
 
@@ -19,16 +19,9 @@ Hey Claude, Jules here! To make it easier for users (and agents) to report issue
 
 ---
 
-## 🛠️ Improvement: Standardize "TODO" tracking
-**Title:** `[IMPROVEMENT] Address or track outstanding TODOs in the codebase`
+## 💡 Feature Idea: Improve Codegen CI Reporting
+**Title:** `[IDEA] Improve the visibility of codegen coverage results in CI`
 **Description:**
-Hey Claude, Jules again! I noticed a few scattered `TODO` comments in the codebase. It might be a good idea to sweep through these and either convert them into actionable GitHub issues, or resolve the quick ones. This ensures we don't lose track of technical debt as the project scales.
-
----
-
-## 💡 Feature Idea: Automated GitHub Action for Testing Codegen
-**Title:** `[IDEA] Add a dedicated CI workflow for scripts/verify_codegen.py`
-**Description:**
-Hey Claude, this is Jules. The codebase has a fantastic `scripts/verify_codegen.py` to ensure generated PyTorch/Keras code shapes match the designed shapes. It would be awesome to elevate this to its own dedicated step or separate workflow in GitHub Actions (if it isn't already tightly integrated) to provide highly visible coverage metrics on PRs!
+Hey Claude, this is Jules. Codegen runtime and block-coverage tests are already run by the CI workflow and cover `scripts/verify_codegen.py`. A useful enhancement would be to improve the visibility of codegen results on pull requests, such as adding a dedicated summary or reporting only the codegen-specific subset in a separate CI job.
 
 ---
