@@ -210,6 +210,46 @@ def load_data():
 {% endif %}
 
 
+{% if est.cls == "LogisticRegression" %}
+def logistic_options(penalty, l1_ratio, C):
+    # Generated scripts may run with a different sklearn than the designer.
+    from inspect import signature
+
+    options = signature(LogisticRegression).parameters
+    if "penalty" in options:
+        return {"penalty": penalty, "l1_ratio": l1_ratio, "C": C}
+    ratio = {"l1": 1.0, "l2": 0.0, "elasticnet": l1_ratio, None: 0.0}[penalty]
+    if "alpha" not in options:
+        return {"l1_ratio": ratio, "C": np.inf if penalty is None else C}
+    return {"l1_ratio": ratio, "alpha": 0.0 if penalty is None else 1.0 / C}
+
+
+def logistic_model(*, penalty, l1_ratio, C, **kwargs):
+    return LogisticRegression(**kwargs, **logistic_options(penalty, l1_ratio, C))
+
+
+{% if grid %}
+def logistic_grid(grid):
+    # Transform each combination separately so penalty and strength stay paired.
+    from sklearn.model_selection import ParameterGrid
+
+    result = []
+    regularization = {"model__penalty", "model__C", "model__l1_ratio"}
+    rest = {key: values for key, values in grid.items() if key not in regularization}
+    for params in ParameterGrid({k: v for k, v in grid.items() if k in regularization}):
+        penalty = params.pop("model__penalty", {{ spec.est_params.get("penalty", "l2") | tojson }})
+        ratio = params.pop("model__l1_ratio", {{ spec.est_params.get("l1_ratio", 0.5) }})
+        strength = params.pop("model__C", {{ spec.est_params.get("C", 1.0) }})
+        opts = logistic_options(None if penalty == "None" else penalty, ratio, strength)
+        result.append({**rest, **{"model__" + key: [value] for key, value in opts.items()}})
+    return result
+
+
+PARAM_GRID = logistic_grid(PARAM_GRID)
+
+
+{% endif %}
+{% endif %}
 def build_pipeline() -> Pipeline:
 {% if table %}
     numeric = Pipeline([
@@ -239,7 +279,7 @@ def build_pipeline() -> Pipeline:
 {% for step in feature_steps %}
         {{ step }},
 {% endfor %}
-        ("model", {{ est_ctor }}),
+        ("model", {{ est_ctor | replace("LogisticRegression(", "logistic_model(") }}),
     ])
 {% if supervised %}
 
