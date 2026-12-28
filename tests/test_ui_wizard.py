@@ -1,6 +1,7 @@
 """Desktop New from Task wizard, the recipe notes in Properties and Explain This Design."""
 from __future__ import annotations
 
+import gc
 import time
 
 import pytest
@@ -10,6 +11,14 @@ pytest.importorskip("PySide6")
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 from test_recipes import churn_csv  # noqa: E402
 from test_ui import app, ctx  # noqa: E402, F401 — shared fixtures
+
+
+@pytest.fixture(autouse=True)
+def _collect_before_background_work(app):  # noqa: F811
+    # Old widget cycles must be finalized on the GUI thread, not during a
+    # pandas allocation on the ranking thread (Windows access violation).
+    gc.collect()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
 
 def _wait(app, condition, timeout: float = 60.0) -> None:  # noqa: F811
@@ -104,3 +113,34 @@ def test_recipe_notes_in_properties_and_explain(ctx, app, monkeypatch):  # noqa:
         self.findChild(QtWidgets.QTextBrowser).toPlainText()) or 0)
     ctx.act_explain()
     assert "MLP recipe" in shown[0] and "mean squared error" in shown[0]
+
+
+def test_close_during_detection_discards_late_result(app, monkeypatch):  # noqa: F811
+    import threading
+
+    import shiboken6
+
+    from ai_made_easy.ui.features import wizard
+
+    release = threading.Event()
+
+    def detect(*args):
+        release.wait(5)
+        return {"summary": "late"}
+
+    monkeypatch.setattr(wizard.api, "detect_data", detect)
+    dialog = wizard.NewProjectWizard(None)
+    _select_task(dialog, "binary")
+    dialog.path.setText("late.csv")
+    dialog._detect()
+    pending = dialog._jobs["detect"]
+    try:
+        dialog.reject()
+        assert not dialog._poll.isActive() and not dialog._jobs
+        dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(dialog)
+    finally:
+        release.set()
+    assert pending.result(timeout=5) == ({"summary": "late"}, "")
+    app.processEvents()
