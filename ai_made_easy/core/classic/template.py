@@ -35,6 +35,20 @@ from sklearn.pipeline import Pipeline
 {{ line }}
 {% endfor %}
 
+{% if est.cls.startswith("PassiveAggressive") %}
+try:
+    from sklearn.linear_model import {{ est.cls }}
+except ImportError:
+    # sklearn 1.10 moved passive-aggressive learning into SGD.
+    from sklearn.linear_model import {{ est.cls.replace("PassiveAggressive", "SGD") }}
+
+    def {{ est.cls }}(*, C, **kwargs):
+        return {{ est.cls.replace("PassiveAggressive", "SGD") }}(
+            loss="{{ 'hinge' if est.cls.endswith('Classifier') else 'epsilon_insensitive' }}",
+            penalty=None, learning_rate="pa1", eta0=C, **kwargs)
+
+
+{% endif %}
 SEED = {{ spec.seed }}
 TEST_FRACTION = {{ test_fraction }}
 MODEL_FILE = "{{ spec.name }}_model.joblib"
@@ -44,6 +58,10 @@ PARAM_GRID = {
     "{{ k }}": [{{ values | join(", ") }}],
 {% endfor %}
 }
+{% if est.cls.startswith("PassiveAggressive") %}
+if "model__C" in PARAM_GRID and not isinstance({{ est.cls }}, type):
+    PARAM_GRID["model__eta0"] = PARAM_GRID.pop("model__C")
+{% endif %}
 {% endif %}
 {% if text %}
 
