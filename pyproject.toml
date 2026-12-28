@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-torch = ["torch>=2.2"]
+torch = ["torch>=2.2,<2.16"]
 tensorflow = ["tensorflow>=2.15"]
 llm = [
     "transformers>=4.40",

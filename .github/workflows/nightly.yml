@@ -11,6 +11,7 @@ on:
 # out tests/slow_tests.txt)
 env:
   AIME_TESTS: all
+  PIP_CONSTRAINT: ${{ github.workspace }}/constraints.txt
 
 jobs:
   full:

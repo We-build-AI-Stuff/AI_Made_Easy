@@ -1,0 +1,3 @@
+# Graph dependencies and the current ONNX and OpenVINO paths use torch.jit.script/trace.
+# Remove after testing all three paths with PyTorch 2.16 or later.
+torch<2.16
