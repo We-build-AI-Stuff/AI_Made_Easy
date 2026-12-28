@@ -61,3 +61,44 @@ def test_replace_filtered_export(tmp_path, fmt):
     assert result["rows"] == 1
     assert frame["name"].tolist() == ["模型"]
     assert frame["project"].tolist() == ["second"]
+
+
+def test_export_respects_read_only_file(tmp_path):
+    out = tmp_path / "saved.csv"
+    out.write_bytes(b"previous")
+    out.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError):
+            export_runs(RunHistory(tmp_path / "runs"), out)
+        assert out.read_bytes() == b"previous"
+    finally:
+        out.chmod(0o600)
+
+
+def test_export_preserves_linux_acl(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux POSIX ACL")
+    out = tmp_path / "saved.csv"
+    out.write_bytes(b"previous")
+    key = "system.posix_acl_access"
+    # Version 2, owner rw, named user denied, group r, mask r, other r.
+    import struct
+
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, uid) for tag, perm, uid in (
+        (1, 6, 0xffffffff), (2, 0, 65534), (4, 4, 0xffffffff), (16, 4, 0xffffffff), (32, 4, 0xffffffff)))
+    os.setxattr(out, key, acl)
+    history = RunHistory(tmp_path / "runs")
+    export_runs(history, out)
+    assert os.getxattr(out, key) == acl
+
+    def deny(*args):
+        raise PermissionError("ACL denied")
+
+    out.write_bytes(b"previous")
+    monkeypatch.setattr(os, "setxattr", deny)
+    with pytest.raises(PermissionError, match="ACL denied"):
+        export_runs(history, out)
+    assert out.read_bytes() == b"previous"
