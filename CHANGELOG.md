@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Opening another desktop window with the same theme avoids resetting Qt styles.
+- Modal supports a GPU count. The optional GPU workflow runs only on manual request.
+- GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.
+  Ineligible runs explain which export path to use before checking optional packages.
+- Try it and deployment packages can use fitted group thresholds. Invalid settings
+  leave the previous thresholds in effect. File predictions support per-row explanations.
+- Sequence decoders use matching boolean masks for padding and future tokens.
+
 - CSV and Parquet exports replace the destination only after writing succeeds.
 - Run history skips malformed epoch lines and non-object run records. Epoch
   exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).

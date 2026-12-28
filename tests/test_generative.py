@@ -154,6 +154,10 @@ def test_seq2seq_ignores_padding_and_generates():
     other[0, 4:] = 256
     with torch.no_grad():
         torch.testing.assert_close(s2s(src), s2s(other))
+        target = torch.tensor([[257, 97, 98, 256]])
+        changed = target.clone()
+        changed[0, 2] = 99
+        torch.testing.assert_close(s2s(src, target)[:, :2], s2s(src, changed)[:, :2])
         out = s2s.generate(src)
     assert out.shape[0] == 1 and out.shape[1] <= 6
 
