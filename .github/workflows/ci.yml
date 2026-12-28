@@ -262,7 +262,6 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       KERAS_BACKEND: torch
       AIME_TESTS: all
-  PIP_CONSTRAINT: ${{ github.workspace }}/constraints.txt
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -290,7 +289,6 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       KERAS_BACKEND: torch
       AIME_TESTS: all
-  PIP_CONSTRAINT: ${{ github.workspace }}/constraints.txt
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
