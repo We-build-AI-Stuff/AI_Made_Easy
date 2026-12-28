@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Run history skips malformed epoch lines and non-object run records. Epoch
+  exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).
+
 ## 3.11.0
 
 Several GPUs on every platform, bigger models (bfloat16, sharding, quantization-aware

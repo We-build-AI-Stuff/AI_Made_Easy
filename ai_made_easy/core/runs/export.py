@@ -40,7 +40,7 @@ def run_rows(history: RunHistory, project: str | None = None) -> list[dict]:
 def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
     rows = []
     for rec in reversed(history.list(project=project)):
-        for event in history.epochs(rec.run_id):
+        for event in history.iter_epochs(rec.run_id):
             rows.append({"run_id": rec.run_id, "name": rec.name,
                          "epoch": event.get("epoch"),
                          **{k: v for k, v in (event.get("metrics") or {}).items()
