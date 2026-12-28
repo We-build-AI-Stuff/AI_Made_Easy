@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import json
+import stat
+import tempfile
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -57,6 +59,20 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
     rows = epoch_rows(history, project) if epochs else run_rows(history, project)
     columns = list(dict.fromkeys(k for row in rows for k in row))
     out.parent.mkdir(parents=True, exist_ok=True)
+    # Stage beside the destination so replacement stays on one filesystem.
+    target = out.resolve() if out.is_symlink() else out
+    if target.exists() and not target.is_file():
+        raise ValueError(f"expected a regular output file: {out}")
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
+        staged = Path(work) / target.name
+        _write_table(staged, fmt, rows, columns)
+        if target.exists():
+            staged.chmod(stat.S_IMODE(target.stat().st_mode))
+        staged.replace(target)
+    return {"path": str(out), "format": fmt, "rows": len(rows), "columns": len(columns)}
+
+
+def _write_table(out: Path, fmt: str, rows: list[dict], columns: list[str]) -> None:
     if fmt == "parquet":
         try:
             import pandas as pd
@@ -75,4 +91,3 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
             writer = csv.DictWriter(fh, fieldnames=columns)
             writer.writeheader()
             writer.writerows(rows)
-    return {"path": str(out), "format": fmt, "rows": len(rows), "columns": len(columns)}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CSV and Parquet exports replace the destination only after writing succeeds.
 - Run history skips malformed epoch lines and non-object run records. Epoch
   exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).
 
