@@ -251,7 +251,8 @@ def _imports(spec: ClassicSpec) -> list[str]:
         imports.setdefault(module, set()).add(name)
 
     est = spec.estimator
-    need(est.module, est.cls)
+    if not est.cls.startswith("PassiveAggressive"):
+        need(est.module, est.cls)
     for tr, _ in [*spec.features, *([spec.encoder] if spec.encoder else []),
                   *([spec.sampler] if spec.sampler else [])]:
         need(tr.module, tr.cls)

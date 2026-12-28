@@ -90,3 +90,21 @@ def test_logistic_penalties_in_generated_scripts(penalty, ratio):
             assert params["alpha"] == (0.0 if penalty == "None" else 0.25)
         else:
             assert params["C"] == (float("inf") if penalty == "None" else 4.0)
+
+
+@pytest.mark.parametrize("kind", ["classifier", "regressor"])
+def test_passive_aggressive_preserves_strength_and_grid(kind):
+    from ai_made_easy.core.codegen.training_gen import generate_training
+
+    graph = pipeline("online", [
+        ("data.sklearn", {"dataset": "wine" if kind == "classifier" else "diabetes"}),
+        ("ml.passive_aggressive_" + kind, {"C": 2.0}),
+        ("ml.hyperparameter_search", {"param_grid": "C: 0.1, 1.0"})])
+    namespace = {"__name__": "generated"}
+    exec(generate_training(graph, "sklearn"), namespace)
+    model = namespace["build_pipeline"]().named_steps["model"]
+    key = "C" if hasattr(model, "C") else "eta0"
+    assert getattr(model, key) == 2.0
+    assert namespace["PARAM_GRID"] == {"model__" + key: [0.1, 1.0]}
+    if key == "eta0":
+        assert model.learning_rate == "pa1" and model.penalty is None
