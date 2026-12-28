@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -50,6 +52,39 @@ def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
     return rows
 
 
+def _replace_export(staged: Path, target: Path) -> None:
+    """Keep existing access rules. Abort the replacement if copying them fails."""
+    if not target.exists():
+        staged.replace(target)
+        return
+    if sys.platform == "win32":
+        import ctypes
+
+        # ReplaceFileW keeps the destination DACL. Do not ignore merge errors.
+        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        if not replace(str(target), str(staged), None, 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    info = target.stat()
+    if (info.st_uid, info.st_gid) != (staged.stat().st_uid, staged.stat().st_gid):
+        os.chown(staged, info.st_uid, info.st_gid)
+    staged.chmod(stat.S_IMODE(info.st_mode))
+    if sys.platform.startswith("linux"):
+        key = "system.posix_acl_access"
+        if key in os.listxattr(target):
+            os.setxattr(staged, key, os.getxattr(target, key))
+        elif key in os.listxattr(staged):
+            os.removexattr(staged, key)
+    elif sys.platform == "darwin":
+        import ctypes
+
+        copyfile = ctypes.CDLL(None, use_errno=True).copyfile
+        if copyfile(os.fsencode(target), os.fsencode(staged), None, 1):  # COPYFILE_ACL
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+    staged.replace(target)
+
+
 def export_runs(history: RunHistory, out: str | Path, *, project: str | None = None,
                 fmt: str = "", epochs: bool = False) -> dict:
     out = Path(out).expanduser()
@@ -63,12 +98,15 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
     target = out.resolve() if out.is_symlink() else out
     if target.exists() and not target.is_file():
         raise ValueError(f"expected a regular output file: {out}")
+    if target.exists():
+        # A rename checks the directory, so also check the file without truncating it.
+        if not target.stat().st_mode & 0o222:
+            raise PermissionError(f"read-only export destination: {target}")
+        os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
         _write_table(staged, fmt, rows, columns)
-        if target.exists():
-            staged.chmod(stat.S_IMODE(target.stat().st_mode))
-        staged.replace(target)
+        _replace_export(staged, target)
     return {"path": str(out), "format": fmt, "rows": len(rows), "columns": len(columns)}
 
 
