@@ -314,21 +314,48 @@ def main() -> None:
         callbacks.append(keras.callbacks.LambdaCallback(
             on_epoch_end=lambda e, logs: finished.append(e)))
         print("compiling with jit_compile", flush=True)
+    # Keras 3.16's array adapter restarts its shuffle counter on every fit,
+    # even with initial_epoch. Use the absolute epoch for resumable Torch runs.
+    fit_args = (x_train, fit_y)
+    fit_options = {"batch_size": BATCH_SIZE}
+{% if balance == "class weights" %}
+    fit_options["class_weight"] = class_weight
+{% elif balance == "group weights" %}
+    fit_options["sample_weight"] = group_weights(TRAIN_GROUPS, y_train)
+{% endif %}
+    if saver and keras.backend.backend() == "torch":
+        weights = fit_options.pop("sample_weight", None)
+
+        class Batches(keras.utils.PyDataset):
+            def __len__(self):
+                return (len(x_train) + BATCH_SIZE - 1) // BATCH_SIZE
+
+            def set_epoch(self, epoch, logs=None):
+                self.order = np.random.default_rng([SEED, epoch]).permutation(len(x_train))
+
+            def __getitem__(self, index):
+                rows = self.order[index * BATCH_SIZE:(index + 1) * BATCH_SIZE]
+                batch = (x_train[rows], fit_y[rows])
+                return batch if weights is None else (*batch, weights[rows])
+
+        batches = Batches()
+        batches.set_epoch(first_epoch)
+        callbacks.append(keras.callbacks.LambdaCallback(on_epoch_begin=batches.set_epoch))
+        fit_args = (batches,)
+        fit_options["shuffle"] = False
     while True:
         try:
-            train_model.fit(x_train, fit_y, validation_data=(x_val, val_y) if len(x_val) else None,
-                            epochs=EPOCHS, batch_size=BATCH_SIZE, callbacks=callbacks, verbose=0,
-                            initial_epoch=first_epoch{% if balance == "class weights" %},
-                            class_weight=class_weight{% elif balance == "group weights" %},
-                            sample_weight=group_weights(TRAIN_GROUPS, y_train){% endif %})
+            train_model.fit(*fit_args, validation_data=(x_val, val_y) if len(x_val) else None,
+                            epochs=EPOCHS, callbacks=callbacks, verbose=0,
+                            initial_epoch=first_epoch, **fit_options)
             break
         except Exception as exc:  # noqa: BLE001 — a model jit_compile can't take trains without
             if not train_model.jit_compile or finished:
                 raise
             print(f"jit_compile did not work ({type(exc).__name__}: {str(exc)[:200]}): "
                   "training without", flush=True)
-            weights, slots, randomness = started
-            train_model.set_weights(weights)
+            initial_weights, slots, randomness = started
+            train_model.set_weights(initial_weights)
             set_random_state(train_model, randomness)   # dropout draws as if never compiled
             if slots and len(slots) == len(optimizer.variables):   # resumed: its own state
                 for variable, value in zip(optimizer.variables, slots, strict=True):
