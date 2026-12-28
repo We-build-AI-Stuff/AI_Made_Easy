@@ -10,6 +10,8 @@
   leave the previous thresholds in effect. File predictions support per-row explanations.
 - Sequence decoders use matching boolean masks for padding and future tokens.
 
+- Generated logistic regression scripts and searches handle scikit-learn 1.10,
+  including AutoML linear baselines.
 - CSV and Parquet exports replace the destination only after writing succeeds.
 - Run history skips malformed epoch lines and non-object run records. Epoch
   exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).

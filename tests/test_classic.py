@@ -68,3 +68,25 @@ def test_classic_pipeline_exports_only_as_sklearn():
     ast.parse(RENDERERS["sklearn_train"](g))
     with pytest.raises(CodegenError, match="scikit-learn pipeline"):
         generate(g, "pytorch")
+
+
+@pytest.mark.parametrize(("penalty", "ratio"), [("l2", 0.0), ("l1", 1.0),
+                                                ("elasticnet", 0.25), ("None", 0.0)])
+def test_logistic_penalties_in_generated_scripts(penalty, ratio):
+    from ai_made_easy.core.codegen.training_gen import generate_training
+
+    graph = pipeline("linear", [("data.sklearn", {}), ("ml.logistic_regression", {
+        "penalty": penalty, "solver": "saga", "l1_ratio": 0.25, "C": 4.0})])
+    namespace = {"__name__": "generated"}
+    exec(generate_training(graph, "sklearn"), namespace)
+    model = namespace["build_pipeline"]().named_steps["model"]
+    params = model.get_params()
+    if "penalty" in params:
+        assert params["penalty"] == (None if penalty == "None" else penalty)
+        assert params["C"] == 4.0
+    else:
+        assert params["l1_ratio"] == ratio
+        if "alpha" in params:
+            assert params["alpha"] == (0.0 if penalty == "None" else 0.25)
+        else:
+            assert params["C"] == (float("inf") if penalty == "None" else 4.0)
