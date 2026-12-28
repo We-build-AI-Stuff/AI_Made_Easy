@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,6 +79,22 @@ def test_pytorch_script_contract():
                      "def fit(", "def compute_metrics", "def dump_test_results",
                      'if __name__ == "__main__":', "v2.ToImage()"):
         assert fragment in code, fragment
+
+
+@pytest.mark.parametrize(("platform", "engine", "expected"), [
+    ("win32", "fbgemm", "qnnpack"),
+    ("linux", "fbgemm", "fbgemm"),
+])
+def test_quantized_engine_selection(platform, engine, expected):
+    source = generate_training(load("mlp_mnist.json"), "pytorch")
+    function = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "quantized_engine")
+    quantized = SimpleNamespace(supported_engines=("fbgemm", "qnnpack"), engine=engine)
+    namespace = {"sys": SimpleNamespace(platform=platform),
+                 "torch": SimpleNamespace(backends=SimpleNamespace(quantized=quantized))}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "<quantized_engine>", "exec"),
+         namespace)  # noqa: S102
+    assert namespace["quantized_engine"]() == expected
 
 
 def test_keras_script_contract():
