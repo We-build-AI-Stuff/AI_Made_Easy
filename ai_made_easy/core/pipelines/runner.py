@@ -229,8 +229,12 @@ class PipelineRunner:
                     result = self._execute(stage, inputs)
                 except Exception as exc:  # noqa: BLE001 — recorded on the stage
                     failed = True
-                    self._update(stage.id, state="stopped" if self._stop.is_set()
-                                 else "failed", message=str(exc)[-2000:],
+                    stopped = self._stop.is_set()
+                    reason = str(exc).strip()[-2000:] or type(exc).__name__
+                    if not stopped:
+                        self.record.message = f"{stage.id}: {reason}"
+                    self._update(stage.id, state="stopped" if stopped else "failed",
+                                 message=reason,
                                  finished_at=time.time())
                     continue
                 outputs[stage.id] = result["output"]
@@ -241,7 +245,8 @@ class PipelineRunner:
             self.record.state, self.record.message = "failed", str(exc)
         self.record.finished_at = time.time()
         self.store.save(self.record)
-        self._emit({"type": "pipeline_done", "state": self.record.state})
+        self._emit({"type": "pipeline_done", "state": self.record.state,
+                    "message": self.record.message})
 
     def _await(self, run_id: str) -> dict:
         self._current = run_id
