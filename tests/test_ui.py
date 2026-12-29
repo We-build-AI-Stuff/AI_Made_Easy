@@ -49,16 +49,18 @@ def _node_ids(ctx, type_id=None):
 
 # ------------------------------------------------------------------ library
 
-def test_library_lists_every_block_and_searches(app):
+def test_library_lists_every_block_and_searches(app, qtbot):
     from ai_made_easy.ui.features.library import ROLE_TYPE, BlockLibrary
 
     lib = BlockLibrary(lambda t: QtCore.QMimeData())
+    qtbot.addWidget(lib)
     listed = set()
     it = QtWidgets.QTreeWidgetItemIterator(lib.tree)
     while it.value():
         if it.value().data(0, ROLE_TYPE):
             listed.add(it.value().data(0, ROLE_TYPE))
         it += 1
+    del it  # release the native iterator before filtering or destroying its tree
     assert listed == {b.type_id for b in get_registry().all()}
     lib.search.setText("lstm")
     visible = [i.data(0, ROLE_TYPE) for i in lib._visible_blocks()]
@@ -69,11 +71,11 @@ def test_library_lists_every_block_and_searches(app):
     assert placed and placed[0] in visible
 
 
-def test_library_drag_payload_creates_canvas_nodes(app):
-    from ai_made_easy.ui.canvas import CanvasController, block_mime_data
+def test_library_drag_payload_creates_canvas_nodes(ctx):
+    from ai_made_easy.ui.canvas import block_mime_data
     from ai_made_easy.ui.canvas.node_factory import node_type_for
 
-    CanvasController()  # registers node classes, as the app does at start-up
+    # Use the workbench fixture so the canvas has a parent and orderly teardown.
     mime = block_mime_data("core.conv2d")
     assert mime.hasFormat("OdenGraphQt/nodes")
     assert node_type_for("core.conv2d") in bytes(mime.data("OdenGraphQt/nodes")).decode()

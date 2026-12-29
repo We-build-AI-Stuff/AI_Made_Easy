@@ -825,7 +825,9 @@ _PREDICTOR = None
 def quantized_engine() -> str:
     """A quantized-kernel backend this machine supports (fbgemm / x86 / qnnpack)."""
     engines = torch.backends.quantized.supported_engines
-    if torch.backends.quantized.engine == "none" or torch.backends.quantized.engine \
+    if sys.platform == "win32" and "qnnpack" in engines:
+        torch.backends.quantized.engine = "qnnpack"
+    elif torch.backends.quantized.engine == "none" or torch.backends.quantized.engine \
             not in engines:
         torch.backends.quantized.engine = next(e for e in ("fbgemm", "x86", "qnnpack")
                                                if e in engines)
