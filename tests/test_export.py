@@ -389,3 +389,40 @@ def test_desktop_deploy_dialog_shows_reasons_and_suggestions(qtbot, tmp_path, is
     assert checks["onnx_int8"].isChecked() and "Raspberry Pi 5" in checks["onnx_int8"].text()
     assert not checks["onnx"].isChecked()
     assert "executorch" not in dialog.selected_formats()
+
+
+@pytest.mark.parametrize("failure", ["save", "quantize", None])
+def test_int8_scratch_preserves_neighboring_files(tmp_path, monkeypatch, failure):
+    onnx = pytest.importorskip("onnx")
+    quantization = pytest.importorskip("onnxruntime.quantization")
+    neighbor = tmp_path / "model.float-for-int8.onnx"
+    neighbor.write_bytes(b"keep me")
+    source = tmp_path / "model.onnx"
+    onnx.save(onnx.ModelProto(), str(source))
+    exporter = ex.Exporter(None, "pytorch", ex.Samples("tensor", [], []), tmp_path)
+    exporter.report["onnx"] = {"ok": True}
+
+    def save(model, path):
+        Path(path).write_bytes(b"scratch")
+        if failure == "save":
+            raise OSError("save")
+
+    def quantize(src, dst, **kwargs):
+        assert Path(src).read_bytes() == b"scratch"
+        if failure == "quantize":
+            raise OSError("quantize")
+        Path(dst).write_bytes(b"converted")
+
+    monkeypatch.setattr(onnx, "save", save)
+    monkeypatch.setattr(quantization, "quantize_dynamic", quantize)
+    monkeypatch.setattr(exporter, "_ort", lambda path: None)
+    expected = {neighbor, source}
+    if failure:
+        with pytest.raises(OSError, match=failure):
+            exporter.torch_onnx_int8()
+    else:
+        path, _, _ = exporter.torch_onnx_int8()
+        assert path.read_bytes() == b"converted"
+        expected.add(path)
+    assert set(tmp_path.iterdir()) == expected
+    assert neighbor.read_bytes() == b"keep me"
