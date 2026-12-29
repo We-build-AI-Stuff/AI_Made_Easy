@@ -124,6 +124,12 @@ Each run row has its identity, status, timing and backend, then `param.<block.pa
 `final.<metric>` and `best.<metric>` columns. The desktop app has **Export ▸ Run
 History**, and the web API has `GET /api/export/runs?format=parquet`.
 
+Epoch CSV exports read each run log once. Metrics that appear later get their
+own columns, with blank cells for earlier epochs. The exporter buffers up to
+1 MiB of encoded rows before using a temporary file beside the destination.
+Allow room for both the temporary data and the new CSV. If reading or writing
+fails, the previous export stays in place. Parquet still builds a table in memory.
+
 ## API, web and MCP
 
 | | |

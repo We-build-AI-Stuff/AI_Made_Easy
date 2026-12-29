@@ -102,3 +102,49 @@ def test_export_preserves_linux_acl(tmp_path, monkeypatch):
     with pytest.raises(PermissionError, match="ACL denied"):
         export_runs(history, out)
     assert out.read_bytes() == b"previous"
+
+
+def test_epoch_csv_reads_each_log_once_and_keeps_late_metrics(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path / "runs")
+    keep = history.create({"name": 'model, "β"\nsecond line'}, project="one", data_fingerprint="")
+    history.create({}, project="other", data_fingerprint="")
+    calls = []
+
+    def events(run_id):
+        calls.append(run_id)
+        yield {"epoch": 1, "metrics": {"accuracy": 0.75}}
+        for epoch in range(2, 16001):
+            yield {"epoch": epoch, "metrics": {"loss": 1.25}}
+        yield {"epoch": 16001, "metrics": {"last": 0, "note": "skip"}}
+
+    monkeypatch.setattr(history, "iter_epochs", events)
+    out = tmp_path / "epochs.csv"
+    result = export_runs(history, out, epochs=True, project="one")
+    assert calls == [keep.run_id]
+    assert (result["rows"], result["columns"]) == (16001, 6)
+    with out.open(encoding="utf-8", newline="") as stream:
+        rows = csv.reader(stream)
+        assert next(rows) == ["run_id", "name", "epoch", "accuracy", "loss", "last"]
+        assert next(rows) == [keep.run_id, keep.name, "1", "0.75", "", ""]
+        for epoch in range(2, 16001):
+            assert next(rows)[2:] == [str(epoch), "", "1.25", ""]
+        assert next(rows)[2:] == ["16001", "", "", "0"]
+        assert next(rows, None) is None
+    assert not list(tmp_path.glob(".aime-*"))
+
+
+def test_epoch_csv_read_failure_leaves_destination_intact(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path / "runs")
+    history.create({}, data_fingerprint="")
+    out = tmp_path / "epochs.csv"
+    out.write_bytes(b"previous")
+
+    def interrupted(run_id):
+        yield {"epoch": 1}
+        raise OSError("log unavailable")
+
+    monkeypatch.setattr(history, "iter_epochs", interrupted)
+    with pytest.raises(OSError, match="log unavailable"):
+        export_runs(history, out, epochs=True)
+    assert out.read_bytes() == b"previous"
+    assert not list(tmp_path.glob(".aime-*"))

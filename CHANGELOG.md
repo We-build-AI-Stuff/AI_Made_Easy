@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Epoch CSV exports use a bounded buffer for long histories and keep metrics first seen in later epochs.
+
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.
