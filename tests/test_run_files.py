@@ -102,3 +102,35 @@ def test_export_preserves_linux_acl(tmp_path, monkeypatch):
     with pytest.raises(PermissionError, match="ACL denied"):
         export_runs(history, out)
     assert out.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("error", [0, 1176, 1177])
+def test_windows_export_protects_original_on_move_failure(tmp_path, monkeypatch, error):
+    import ctypes
+    from types import SimpleNamespace
+
+    from ai_made_easy.core.runs.export import _windows_replace
+
+    out, staged = tmp_path / "saved.csv", tmp_path / "staged"
+    out.write_bytes(b"previous")
+    staged.write_bytes(b"new")
+
+    def replace(target, source, backup, *args):
+        assert backup and target == str(out) and source == str(staged)
+        if error != 1176:
+            out.rename(backup)
+        if not error:
+            staged.rename(out)
+        return not error
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(ReplaceFileW=replace),
+                        raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(str(code)), raising=False)
+    if error:
+        with pytest.raises(OSError, match=str(error)):
+            _windows_replace(staged, out)
+    else:
+        _windows_replace(staged, out)
+    assert out.read_bytes() == (b"previous" if error else b"new")
+    assert not list(tmp_path.glob(".aime-backup-*"))
