@@ -13,6 +13,7 @@ import stat
 import sys
 import tempfile
 import uuid
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -43,14 +44,30 @@ def run_rows(history: RunHistory, project: str | None = None) -> list[dict]:
 
 
 def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
-    rows = []
+    return list(_iter_epoch_rows(history, project))
+
+
+def _iter_epoch_rows(history: RunHistory, project: str | None) -> Iterator[dict]:
     for rec in reversed(history.list(project=project)):
         for event in history.iter_epochs(rec.run_id):
-            rows.append({"run_id": rec.run_id, "name": rec.name,
-                         "epoch": event.get("epoch"),
-                         **{k: v for k, v in (event.get("metrics") or {}).items()
-                            if isinstance(v, (int, float))}})
-    return rows
+            row = {"run_id": rec.run_id, "name": rec.name, "epoch": event.get("epoch")}
+            row.update({k: v for k, v in (event.get("metrics") or {}).items()
+                        if isinstance(v, (int, float))})
+            yield row
+
+
+def _write_epoch_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
+    """Discover late metrics without rereading a live log or retaining every epoch."""
+    columns: dict[str, None] = {}
+    count = 0
+    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, dir=out.parent) as spool:
+        for row in rows:
+            columns.update(dict.fromkeys(row))
+            spool.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+            count += 1
+        spool.seek(0)
+        _write_table(out, "csv", (json.loads(line) for line in spool), list(columns))
+    return count, len(columns)
 
 
 def _windows_replace(staged: Path, target: Path) -> None:
@@ -106,8 +123,6 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
     fmt = (fmt or out.suffix.lstrip(".") or "csv").lower()
     if fmt not in FORMATS:
         raise ValueError(f"unknown format {fmt!r}; one of {', '.join(FORMATS)}")
-    rows = epoch_rows(history, project) if epochs else run_rows(history, project)
-    columns = list(dict.fromkeys(k for row in rows for k in row))
     out.parent.mkdir(parents=True, exist_ok=True)
     # Stage beside the destination so replacement stays on one filesystem.
     target = out.resolve() if out.is_symlink() else out
@@ -120,12 +135,18 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
         os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
-        _write_table(staged, fmt, rows, columns)
+        if epochs and fmt == "csv":
+            count, width = _write_epoch_csv(staged, _iter_epoch_rows(history, project))
+        else:
+            rows = epoch_rows(history, project) if epochs else run_rows(history, project)
+            columns = list(dict.fromkeys(k for row in rows for k in row))
+            _write_table(staged, fmt, rows, columns)
+            count, width = len(rows), len(columns)
         _replace_export(staged, target)
-    return {"path": str(out), "format": fmt, "rows": len(rows), "columns": len(columns)}
+    return {"path": str(out), "format": fmt, "rows": count, "columns": width}
 
 
-def _write_table(out: Path, fmt: str, rows: list[dict], columns: list[str]) -> None:
+def _write_table(out: Path, fmt: str, rows: Iterable[dict], columns: list[str]) -> None:
     if fmt == "parquet":
         try:
             import pandas as pd

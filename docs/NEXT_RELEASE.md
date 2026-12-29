@@ -10,7 +10,7 @@ choosing the next version. No open issues were listed on 2026-12-28.
 2. **Make runs portable.** Review the pending JSONL branch against these changes.
    Check one object per line, Unicode, empty histories, non-finite metrics and
    project filters across CLI, API and web. Measure peak memory on a large log.
-   The table writers still collect rows to discover all metric columns.
+   Epoch CSV now uses a temporary buffer for column discovery. Parquet still collects rows.
 3. **Recover verified 3.12 fixes.** Recheck desktop shutdown and resume races
    from #88 first. Run GPU sharding on real hardware before claiming support
    has been validated there. Then test GGUF output against reference predictions
