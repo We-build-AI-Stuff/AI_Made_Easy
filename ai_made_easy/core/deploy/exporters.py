@@ -28,6 +28,7 @@ import contextlib
 import json
 import os
 import sys
+import tempfile
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -581,13 +582,11 @@ class Exporter:
         model = onnx.load(str(source))
         del model.graph.value_info[:]   # stale shape notes from the exporter confuse it
         _unshare_initializers(model)
-        clean = self.out / "model.float-for-int8.onnx"
-        onnx.save(model, str(clean))
         path = self.out / "model.int8.onnx"
-        try:
+        with tempfile.TemporaryDirectory(dir=self.out, prefix=".int8-") as scratch:
+            clean = Path(scratch) / "float.onnx"
+            onnx.save(model, str(clean))
             quantize_dynamic(str(clean), str(path), weight_type=QuantType.QInt8)
-        finally:
-            clean.unlink(missing_ok=True)
         return path, self._ort(path), f"{size(path) / max(size(source), 1):.0%} of the float size"
 
     def torchscript(self, batch: int = 2) -> tuple:
