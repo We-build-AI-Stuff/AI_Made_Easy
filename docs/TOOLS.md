@@ -135,7 +135,14 @@ Epoch CSV exports read each run log once. Metrics that appear later get their
 own columns, with blank cells for earlier epochs. The exporter buffers up to
 1 MiB of encoded rows before using a temporary file beside the destination.
 Allow room for both the temporary data and the new CSV. If reading or writing
-fails, the previous export stays in place. Parquet still builds a table in memory.
+fails, the previous export stays in place.
+
+Parquet epoch exports write up to 4,096 rows at a time. Longer histories use a
+temporary file beside the destination to discover all column names and types
+before writing the first row group. This keeps a late metric or an integer that
+later becomes a decimal consistent across the file. Allow space for the temporary
+rows and the new Parquet file. The extra disk I/O trades some speed for a lower
+memory requirement. Run summaries still use a single table.
 
 ## API, web and MCP
 
