@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop canvas loads on Python 3.12+ when hidden startup files prevent
+  setuptools from providing its distutils compatibility module automatically.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.

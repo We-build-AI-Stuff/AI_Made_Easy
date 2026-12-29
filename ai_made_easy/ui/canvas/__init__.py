@@ -3,6 +3,13 @@
 Public surface: CanvasArea, CanvasController, node_type_for,
 NODE_TYPE_TO_BLOCK (kept source-compatible for tests/scripts).
 """
+# OdenGraphQt imports distutils.version. Python 3.12+ relies on setuptools
+# for it, but the startup hook is skipped when its .pth file is hidden.
+try:
+    import distutils.version  # noqa: F401
+except ModuleNotFoundError:
+    import setuptools  # noqa: F401
+
 from ai_made_easy.ui.canvas.adapter import CanvasController, block_mime_data
 from ai_made_easy.ui.canvas.area import CanvasArea
 from ai_made_easy.ui.canvas.node_factory import (
