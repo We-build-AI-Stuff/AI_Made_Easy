@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -373,10 +374,12 @@ def write_gguf(model_dir: Path, path: Path, quant: str = "") -> dict:
         add_gguf_tensor(writer, new, data, qtype)
     for name, data in extra:
         writer.add_tensor(name, data)
-    writer.write_header_to_file()
-    writer.write_kv_data_to_file()
-    writer.write_tensors_to_file()
-    writer.close()
+    try:
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()
     return {"family": family, "tokenizer": tokenizer,
             "size": path.stat().st_size / max(float_bytes, 1)}
 
@@ -457,12 +460,14 @@ def _check(model_dir: Path, path: Path, quant: str = "") -> dict:
 
 def export(model_dir: Path, out: Path, quant: str = "") -> dict:
     """Write and check ``out``; the report says what went in and how it was checked."""
-    try:
-        info = write_gguf(model_dir, out, quant)
-        result = check(model_dir, out, quant)
-    except BaseException:
-        out.unlink(missing_ok=True)   # no file that llama.cpp reads differently is left behind
-        raise
+    from ai_made_easy.core.runs.export import _replace_export
+
+    target = out.resolve() if out.is_symlink() else out
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-gguf-") as work:
+        staged = Path(work) / "model.gguf"
+        info = write_gguf(model_dir, staged, quant)
+        result = check(model_dir, staged, quant)
+        _replace_export(staged, target)
     size = f", {info['size']:.0%} of the float size" if quant else ""
     return {"ok": True, "file": str(out), "family": info["family"], **result,
             "note": f"{info['family']}, {info['tokenizer']} tokenizer{size}; {result['note']}"}
@@ -486,8 +491,6 @@ def _require() -> None:
 
 def export_run(run_dir: Path, out_dir: Path, quant: str = "") -> dict:
     """A finished fine-tune run as GGUF: its LoRA adapter merged into the base model."""
-    import tempfile
-
     run_dir, out_dir = Path(run_dir), Path(out_dir)
     if quant.lower() not in QUANTS:
         raise HfGgufError(f"quant must be one of {', '.join(q for q in QUANTS if q)}")

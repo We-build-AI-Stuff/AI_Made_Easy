@@ -4,6 +4,10 @@
 
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
+- Hugging Face GGUF exports preserve the previous model if writing or checking
+  the new file fails. Allow space for both files during conversion.
+- The GGUF extra includes protobuf so Transformers can load SentencePiece
+  tokenizers for Phi-3 and Gemma 3.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.
   Ineligible runs explain which export path to use before checking optional packages.
 - Try it and deployment packages can use fitted group thresholds. Invalid settings
