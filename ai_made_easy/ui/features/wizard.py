@@ -106,6 +106,9 @@ class NewProjectWizard(QtWidgets.QDialog):
         self._poll.setInterval(25)
         self._poll.timeout.connect(self._deliver)
         self.finished.connect(self._stop_jobs)
+        self.path.textChanged.connect(self._invalidate_data)
+        self.target.textChanged.connect(self._invalidate_data)
+        self.use_demo.toggled.connect(self._invalidate_data)
         self._go(0)
 
     # ------------------------------------------------------------------ pages
@@ -155,11 +158,11 @@ class NewProjectWizard(QtWidgets.QDialog):
         task_id = items[0].data(0, QtCore.Qt.ItemDataRole.UserRole) if items else None
         task = self._tasks.get(task_id) if task_id else None
         if task is not None and task is not self._task:
-            self._task, self._facts = task, None
+            self._task = task
+            self._invalidate_data()
             self.task_desc.setText(task["description"])
             self.modality.clear()
             self.modality.addItems(task["demo_modalities"])
-            self.facts_label.setText("")
         self._update_buttons()
 
     def _data_page(self) -> QtWidgets.QWidget:
@@ -267,9 +270,14 @@ class NewProjectWizard(QtWidgets.QDialog):
         own = self.use_own.isChecked()
         self.own_box.setEnabled(own)
         self.modality.setEnabled(not own)
-        if not own:
-            self._facts = None
-            self.facts_label.setText("")
+
+    def _invalidate_data(self) -> None:
+        # The worker can finish, but its result belongs to the previous inputs.
+        self._stop_jobs()
+        self._facts = None
+        self._rows = []
+        self.facts_label.clear()
+        self.detect_btn.setEnabled(True)
         self._update_buttons()
 
     def _browse_file(self) -> None:
@@ -315,6 +323,7 @@ class NewProjectWizard(QtWidgets.QDialog):
         path, target = self.path.text().strip(), self.target.text().strip()
         if not path or self._task is None:
             return
+        self._invalidate_data()
         self.detect_btn.setEnabled(False)
         self.facts_label.setText("Reading the data…")
         task = self._task["id"]
