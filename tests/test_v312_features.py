@@ -750,3 +750,24 @@ def test_invalid_thresholds_keep_previous_settings(tmp_path, contents):
     with pytest.raises(groups.GroupsError, match="invalid group thresholds"):
         groups.adopt(mgr, scoring.run_id)
     assert groups.adopted(mgr, run.run_id)["thresholds"] == {"east": 0.3}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reordered_rows_keep_exact_group_ids(reverse):
+    from ai_made_easy.core.classic.template import SKLEARN_TEMPLATE
+    from ai_made_easy.core.training.inference_template import INFERENCE_COMMON
+
+    rows = [(2**53, 0.3), (2**53 + 1, 0.5), (10**400, 0.7), (1, 0.4)]
+    if reverse:
+        rows.reverse()
+    settings = {"column": "id", "thresholds": {
+        "9007199254740992.0": 0.3, str(10**400): 0.7, "1.0": 0.4}}
+    for template in (INFERENCE_COMMON, SKLEARN_TEMPLATE):
+        start = template.index("def group_cut(")
+        end = template.index("\n    return results", template.index("    for result, item", start))
+        space = {"GROUP_THRESHOLDS": settings}
+        exec(template[start:end] + "\n    return results", space)  # noqa: S102
+        predictions = [{"probabilities": {"no": 0.55, "yes": 0.45}} for _ in rows]
+        result = space["with_group_thresholds"](predictions, [{"id": key} for key, _ in rows])
+        assert [r["threshold"] for r in result] == [cut for _, cut in rows]
+        assert [r["class_index"] for r in result] == [int(0.45 >= cut) for _, cut in rows]
