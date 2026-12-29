@@ -316,3 +316,18 @@ def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing
     assert calls == (["t", "x"] if missing == "model_dir" else ["x"])
     assert Path(again.stages["x"]["output"]["exports"]["onnx"]).is_file()
     assert keep.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("code", [3221225501, -1073741795])
+def test_pipeline_explains_windows_illegal_instruction(tmp_path, monkeypatch, code):
+    from types import SimpleNamespace
+
+    from ai_made_easy.core.pipelines.runner import PipelineError
+
+    mgr, _, runner = _runner(tmp_path, sample(DISTILL))
+    monkeypatch.setattr(mgr, "status", lambda _: {"state": "failed", "log_tail": ["forward"]})
+    monkeypatch.setattr(mgr, "wait", lambda *args, **kwargs: None)
+    failed = SimpleNamespace(status="failed", error="", returncode=code)
+    monkeypatch.setattr(mgr.history, "get", lambda _: failed)
+    with pytest.raises(PipelineError, match="0xC000001D.*illegal instruction.*forward"):
+        runner._await("quantize")

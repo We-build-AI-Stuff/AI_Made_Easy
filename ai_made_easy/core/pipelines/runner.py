@@ -288,7 +288,11 @@ class PipelineRunner:
             # no traceback (e.g. the process crashed in native code): say how it ended
             tail = [line for line in self.manager.status(run_id).get("log_tail") or []
                     if line.strip()][-2:]
-            raise PipelineError(f"the run {rec.status} (exit code {rec.returncode})"
+            reason = f"exit code {rec.returncode}"
+            # Local and remote Windows backends may return signed or unsigned NTSTATUS.
+            if rec.returncode in (0xC000001D, 0xC000001D - 2**32):
+                reason += ", Windows 0xC000001D: illegal instruction in native code"
+            raise PipelineError(f"the run {rec.status} ({reason})"
                                 + (": " + " | ".join(tail) if tail else ""))
         return {"run_id": run_id, "metrics": {k: v for k, v in rec.final_metrics.items()
                                               if isinstance(v, (int, float))}}
