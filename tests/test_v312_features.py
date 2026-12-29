@@ -750,3 +750,36 @@ def test_invalid_thresholds_keep_previous_settings(tmp_path, contents):
     with pytest.raises(groups.GroupsError, match="invalid group thresholds"):
         groups.adopt(mgr, scoring.run_id)
     assert groups.adopted(mgr, run.run_id)["thresholds"] == {"east": 0.3}
+
+
+@pytest.mark.parametrize("failure", ["write", "check", None])
+def test_gguf_replaces_existing_model_only_after_validation(tmp_path, monkeypatch, failure):
+    from ai_made_easy.core.deploy import hf_gguf
+
+    out = tmp_path / "trained.gguf"
+    out.write_bytes(b"previous")
+
+    def write(model_dir, path, quant):
+        path.write_bytes(b"candidate")
+        if failure == "write":
+            raise OSError("disk full")
+        return {"family": "llama", "tokenizer": "BPE", "size": 0.5}
+
+    def check(model_dir, path, quant):
+        assert path.read_bytes() == b"candidate"
+        if failure == "check":
+            raise hf_gguf.HfGgufError("bad scores")
+        assert out.read_bytes() == b"previous"
+        return {"checked": True, "note": "matches"}
+
+    monkeypatch.setattr(hf_gguf, "write_gguf", write)
+    monkeypatch.setattr(hf_gguf, "check", check)
+    if failure:
+        with pytest.raises(OSError if failure == "write" else hf_gguf.HfGgufError):
+            hf_gguf.export(tmp_path, out, "Q8_0")
+        assert out.read_bytes() == b"previous"
+    else:
+        report = hf_gguf.export(tmp_path, out, "Q8_0")
+        assert report["file"] == str(out) and report["checked"]
+        assert out.read_bytes() == b"candidate"
+    assert list(tmp_path.iterdir()) == [out]
