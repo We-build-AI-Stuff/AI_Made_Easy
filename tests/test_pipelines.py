@@ -164,12 +164,13 @@ def test_distill_quantize_register_and_resume(tmp_path, isolated_home):
         time.sleep(0.1)
     runner.stop()                                            # interrupted mid-pipeline
     stopped = runner.wait(600)
-    assert stopped.state == "stopped"
+    assert stopped.state == "stopped" and not stopped.message
     assert stopped.stages["train"]["state"] == "finished"
     assert stopped.stages["register"]["state"] == "stopped"
     again = resume(mgr, store, stopped.pipeline_id)
     record = again.wait(900)
-    assert record.state == "finished" and record.resumed_from == stopped.pipeline_id
+    assert record.state == "finished", record.message
+    assert record.resumed_from == stopped.pipeline_id
     rows = record.stages
     assert rows["train"]["state"] == "cached"                 # not retrained
     assert rows["train"]["run_id"] == stopped.stages["train"]["run_id"]
@@ -242,3 +243,22 @@ def test_api_cli_and_web(tmp_path, isolated_home):
         assert client.get(f"/api/pipelines/{started['pipeline_id']}").json()["state"] == \
             "finished"
         assert client.get("/api/pipelines/pl-missing").status_code == 404
+
+
+def test_pipeline_failure_reports_stage_and_reason(tmp_path, monkeypatch):
+    _, store, runner = _runner(tmp_path, sample(DISTILL))
+
+    def fail(stage, inputs):
+        raise RuntimeError("cannot load weights")
+
+    events = []
+    runner.listener = lambda _, event: events.append(event)
+    monkeypatch.setattr(runner, "_execute", fail)
+    runner.start()
+    record = runner.wait(30)
+    assert record.state == "failed"
+    assert record.stages["train"]["message"] == "cannot load weights"
+    assert record.stages["distill"]["state"] == "skipped"
+    assert store.get(record.pipeline_id).message == "train: cannot load weights"
+    assert events[-1]["type"] == "pipeline_done"
+    assert events[-1]["message"] == record.message
