@@ -134,7 +134,9 @@ class FileActions:
                                   project=self.project_store.name)
         if initial_path:
             dialog.path.setText(initial_path)
-        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if not accepted:
             return
         if dialog.automl_spec is not None:
             if self.experiment_service.start_automl(dialog.automl_spec,

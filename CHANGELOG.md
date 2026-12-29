@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Opening another desktop window with the same theme avoids resetting Qt styles.
+- Modal supports a GPU count. The optional GPU workflow runs only on manual request.
+- GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.
+  Ineligible runs explain which export path to use before checking optional packages.
+- Try it and deployment packages can use fitted group thresholds. Invalid settings
+  leave the previous thresholds in effect. File predictions support per-row explanations.
+- Sequence decoders use matching boolean masks for padding and future tokens.
+
 - Generated logistic regression scripts and searches handle scikit-learn 1.10,
   including AutoML linear baselines. Passive-aggressive models use SGD on newer
   versions and keep the original strength and search settings.

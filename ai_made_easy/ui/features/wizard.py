@@ -6,6 +6,8 @@ open (``result_graph``) or an AutoML search to start (``automl_spec``).
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
 from html import escape
 from pathlib import Path
 
@@ -27,9 +29,6 @@ def _count(n: int | None) -> str:
 
 
 class NewProjectWizard(QtWidgets.QDialog):
-    _detected = QtCore.Signal(object, str)      # facts dict | None, error
-    _ranked = QtCore.Signal(object, str)        # suggestions | None, error
-
     def __init__(self, parent, start_dir: Path | None = None, project: str = ""):
         super().__init__(parent)
         self.setWindowTitle("New from Task")
@@ -102,8 +101,11 @@ class NewProjectWizard(QtWidgets.QDialog):
         buttons.addWidget(cancel)
         layout.addLayout(buttons)
 
-        self._detected.connect(self._on_detected)
-        self._ranked.connect(self._on_ranked)
+        self._jobs: dict[str, Future] = {}
+        self._poll = QtCore.QTimer(self)
+        self._poll.setInterval(25)
+        self._poll.timeout.connect(self._deliver)
+        self.finished.connect(self._stop_jobs)
         self._go(0)
 
     # ------------------------------------------------------------------ pages
@@ -283,6 +285,32 @@ class NewProjectWizard(QtWidgets.QDialog):
         if path:
             self.path.setText(path)
 
+    def _start_job(self, kind: str, compute: Callable) -> None:
+        # Only the GUI thread owns widgets. A slow job may outlive the dialog.
+        result = self._jobs[kind] = Future()
+
+        def work() -> None:
+            try:
+                result.set_result((compute(), ""))
+            except Exception as exc:  # noqa: BLE001 — shown in the dialog
+                result.set_result((None, str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll.start()
+
+    def _stop_jobs(self) -> None:
+        self._poll.stop()
+        self._jobs.clear()
+
+    def _deliver(self) -> None:
+        for kind, result in list(self._jobs.items()):
+            if result.done() and self._jobs.get(kind) is result:
+                del self._jobs[kind]
+                handler = self._on_detected if kind == "detect" else self._on_ranked
+                handler(*result.result())
+        if not self._jobs:
+            self._poll.stop()
+
     def _detect(self) -> None:
         path, target = self.path.text().strip(), self.target.text().strip()
         if not path or self._task is None:
@@ -291,13 +319,7 @@ class NewProjectWizard(QtWidgets.QDialog):
         self.facts_label.setText("Reading the data…")
         task = self._task["id"]
 
-        def work() -> None:
-            try:
-                self._detected.emit(api.detect_data(path, target, task), "")
-            except Exception as exc:  # noqa: BLE001 — shown in the dialog
-                self._detected.emit(None, str(exc))
-
-        threading.Thread(target=work, daemon=True).start()
+        self._start_job("detect", lambda: api.detect_data(path, target, task))
 
     def _on_detected(self, facts: dict | None, error: str) -> None:
         self.detect_btn.setEnabled(True)
@@ -334,15 +356,11 @@ class NewProjectWizard(QtWidgets.QDialog):
         task, facts, budget = self._task["id"], self._facts, self._budget()
         modality = "" if facts else self.modality.currentText()
 
-        def work() -> None:
-            try:
-                out = api.recommend_recipes(task, facts=facts, budget=budget,
-                                            modality=modality)
-                self._ranked.emit(out["suggestions"], "")
-            except Exception as exc:  # noqa: BLE001 — shown in the dialog
-                self._ranked.emit(None, str(exc))
+        def rank() -> list:
+            return api.recommend_recipes(task, facts=facts, budget=budget,
+                                         modality=modality)["suggestions"]
 
-        threading.Thread(target=work, daemon=True).start()
+        self._start_job("rank", rank)
 
     def _on_ranked(self, rows: list | None, error: str) -> None:
         self.recipe_list.clear()
