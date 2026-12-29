@@ -347,7 +347,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,serve,export,data,tracking,hub,kaggle]"
       - name: Tracking, registries, the Hub, Kaggle / Hub datasets, run export
-        run: pytest -q -p no:cacheprovider tests/test_integrations.py
+        run: pytest -q -p no:cacheprovider tests/test_integrations.py tests/test_run_files.py
 
   test-audio:
     # the audio extra (Hugging Face speech encoders): speech and sequence blocks, their

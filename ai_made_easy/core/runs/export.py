@@ -16,7 +16,9 @@ import stat
 import sys
 import tempfile
 import uuid
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
+from itertools import chain, islice
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -74,6 +76,83 @@ def _write_epoch_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
         spool.seek(0)
         _write_table(out, "csv", (json.loads(line) for line in spool), list(columns))
     return count, len(columns)
+
+
+_PARQUET_BATCH = 4096
+
+
+def _sample_kind(value: object) -> str:
+    """Keep examples of values that affect pandas' numeric type promotion."""
+    if type(value) is int:
+        if value < -(2**63) or value >= 2**64:
+            return "oversized"
+        if value >= 2**63:
+            return "unsigned"
+        if value < 0:
+            return "negative"
+    return type(value).__name__
+
+
+def _write_epoch_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
+    """Fix the schema before opening the writer, even for late or sparse metrics."""
+    first = list(islice(rows, _PARQUET_BATCH + 1))
+    if len(first) <= _PARQUET_BATCH:
+        columns = list(dict.fromkeys(k for row in first for k in row))
+        _write_table(out, "parquet", first, columns)
+        return len(first), len(columns)
+
+    try:
+        import pandas as pd
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError as exc:
+        raise ValueError("Parquet needs pandas and pyarrow; write .csv instead") from exc
+
+    examples: dict[str, dict[str, object]] = defaultdict(dict)
+    present: Counter[str] = Counter()
+    count = 0
+    with tempfile.TemporaryFile(dir=out.parent) as spool:
+        source = chain(first, rows)
+        while block := list(islice(source, 256)):
+            for row in block:
+                for key, value in row.items():
+                    examples[key].setdefault(_sample_kind(value), value)
+                    present[key] += 1
+            spool.write(json.dumps(block, separators=(",", ":")).encode() + b"\n")
+            count += len(block)
+        first.clear()
+        missing = float("nan")
+        dtypes = {}
+        fields = []
+        for key, sample in examples.items():
+            values = list(sample.values())
+            if present[key] < count:
+                values.append(missing)
+            series = pd.Series(values)
+            dtypes[key] = series.dtype
+            if series.dtype == object:
+                series = series.map(_parquet_text)
+            fields.append(pa.field(key, pa.Array.from_pandas(series).type))
+
+        spool.seek(0)
+        schema = pa.schema(fields)
+        with pq.ParquetWriter(out, schema) as writer:
+            buffered = chain.from_iterable(map(json.loads, spool))
+            while batch := list(islice(buffered, _PARQUET_BATCH)):
+                arrays = []
+                for field in schema:
+                    dtype = dtypes[field.name]
+                    series = pd.Series([row.get(field.name, missing) for row in batch], dtype=dtype)
+                    if series.dtype == object:
+                        series = series.map(_parquet_text)
+                    arrays.append(pa.Array.from_pandas(series, type=field.type))
+                writer.write_table(pa.Table.from_arrays(arrays, schema=schema))
+                del batch
+    return count, len(fields)
+
+
+def _parquet_text(value: object) -> str | None:
+    return None if value is None else str(value)
 
 
 def _windows_replace(staged: Path, target: Path) -> None:
@@ -141,10 +220,11 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
         os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
-        if epochs and fmt == "csv":
-            count, width = _write_epoch_csv(staged, _iter_epoch_rows(history, project))
+        if epochs:
+            write = _write_epoch_csv if fmt == "csv" else _write_epoch_parquet
+            count, width = write(staged, _iter_epoch_rows(history, project))
         else:
-            rows = epoch_rows(history, project) if epochs else run_rows(history, project)
+            rows = run_rows(history, project)
             columns = list(dict.fromkeys(k for row in rows for k in row))
             _write_table(staged, fmt, rows, columns)
             count, width = len(rows), len(columns)
@@ -161,7 +241,7 @@ def _write_table(out: Path, fmt: str, rows: Iterable[dict], columns: list[str]) 
         frame = pd.DataFrame(rows, columns=columns)
         for col in frame.columns:  # mixed-type parameter columns become text
             if frame[col].dtype == object:
-                frame[col] = frame[col].map(lambda v: None if v is None else str(v))
+                frame[col] = frame[col].map(_parquet_text)
         try:
             frame.to_parquet(out, index=False)
         except ImportError as exc:

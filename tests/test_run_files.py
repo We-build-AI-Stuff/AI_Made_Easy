@@ -209,3 +209,70 @@ def test_epoch_metrics_cannot_replace_row_identity(tmp_path, fmt):
     assert [float(row["metric.metric.epoch"]) for row in rows] == [12, 14]
     assert float(rows[0]["metric.loss"]) == 2
     assert [float(rows[1][f"metric.{k}"]) for k in ("epoch", "run_id", "name")] == [13, 4, 5]
+
+
+def test_parquet_batches_match_single_table_with_late_columns(tmp_path, monkeypatch):
+    pd = pytest.importorskip("pandas")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path / "runs")
+    keep = history.create({"name": "模型 β"}, project="one", data_fingerprint="")
+    history.create({}, project="other", data_fingerprint="")
+    calls = []
+
+    def events(run_id):
+        calls.append(run_id)
+        for i in range(9000):
+            metrics = {"i": i, "mixed": i if i < 8500 else i + 0.25,
+                       "flag": i % 2 == 0, "both": True if i == 8999 else i}
+            metrics["wide"] = 2**63 + i
+            metrics["nonfinite"] = float("nan") if i % 2 else float("inf")
+            if i == 8999:
+                metrics.update(late=5, big=2**55, sparse_flag=True)
+            if i < 8100:
+                metrics.update(early=4)
+            yield {"epoch": i, "metrics": metrics}
+
+    monkeypatch.setattr(history, "iter_epochs", events)
+    expected = tmp_path / "reference.parquet"
+    rows = export.epoch_rows(history, "one")
+    export._write_table(expected, "parquet", rows, list(dict.fromkeys(k for row in rows for k in row)))
+    calls.clear()
+    out = tmp_path / "epochs.parquet"
+    report = export_runs(history, out, epochs=True, project="one")
+    assert calls == [keep.run_id]
+    assert report["rows"] == 9000
+    pd.testing.assert_frame_equal(pd.read_parquet(out), pd.read_parquet(expected))
+    with pq.ParquetFile(out) as parquet:
+        assert [parquet.metadata.row_group(i).num_rows for i in range(parquet.num_row_groups)] == [
+            4096, 4096, 808,
+        ]
+
+
+def test_parquet_late_write_failure_keeps_previous_file(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path / "runs")
+    history.create({"name": "test"}, data_fingerprint="")
+    monkeypatch.setattr(export, "_PARQUET_BATCH", 2)
+    monkeypatch.setattr(history, "iter_epochs", lambda _: ({"epoch": i} for i in range(5)))
+    out = tmp_path / "epochs.parquet"
+    out.write_bytes(b"previous")
+    original = pq.ParquetWriter.write_table
+    sizes = []
+
+    def write(writer, table, *args, **kwargs):
+        sizes.append(len(table))
+        if len(sizes) == 2:
+            raise OSError("disk full")
+        return original(writer, table, *args, **kwargs)
+
+    monkeypatch.setattr(pq.ParquetWriter, "write_table", write)
+    with pytest.raises(OSError, match="disk full"):
+        export_runs(history, out, epochs=True)
+    assert sizes == [2, 2]
+    assert out.read_bytes() == b"previous"
+    assert not list(tmp_path.glob(".aime-*"))
