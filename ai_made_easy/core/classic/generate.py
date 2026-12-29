@@ -1,6 +1,7 @@
 """Classic ML projects: detection, validation and scikit-learn script generation."""
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -251,7 +252,8 @@ def _imports(spec: ClassicSpec) -> list[str]:
         imports.setdefault(module, set()).add(name)
 
     est = spec.estimator
-    need(est.module, est.cls)
+    if not est.cls.startswith("PassiveAggressive"):
+        need(est.module, est.cls)
     for tr, _ in [*spec.features, *([spec.encoder] if spec.encoder else []),
                   *([spec.sampler] if spec.sampler else [])]:
         need(tr.module, tr.cls)
@@ -384,6 +386,14 @@ def _group_column(spec: ClassicSpec, d: dict) -> str:
     return column
 
 
+def _grid_literal(value: str) -> str:
+    """Keep Python literals, quoting bare names like squared_hinge as strings."""
+    try:
+        return repr(ast.literal_eval(value))
+    except (ValueError, SyntaxError):
+        return repr(value)
+
+
 def classic_context(spec: ClassicSpec) -> dict:
     est = spec.estimator
     extra = {}
@@ -396,7 +406,8 @@ def classic_context(spec: ClassicSpec) -> dict:
                      for tr, params in spec.features]
     grid = {}
     if spec.search:
-        grid = {f"model__{k}": v for k, v in ml.parse_grid(spec.search["param_grid"]).items()}
+        grid = {f"model__{k}": [_grid_literal(value) for value in values]
+                for k, values in ml.parse_grid(spec.search["param_grid"]).items()}
     scoring = (spec.search or {}).get("scoring", "auto")
     if scoring == "auto":
         scoring = {"classification": "accuracy", "regression": "r2"}.get(spec.task, "accuracy")

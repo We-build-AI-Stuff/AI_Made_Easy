@@ -1,0 +1,136 @@
+"""Recovery and export of saved run histories without a training backend."""
+import csv
+
+import pytest
+
+from ai_made_easy.core.runs.export import export_runs
+from ai_made_easy.core.runs.history import RunHistory
+
+
+def test_damaged_history_preserves_readable_epochs(tmp_path):
+    history = RunHistory(tmp_path)
+    run = history.create({"name": "demo"}, data_fingerprint="")
+    assert history.epochs(run.run_id) == []
+    bad = tmp_path / "broken"
+    bad.mkdir()
+    (bad / "run.json").write_bytes(b"[]")
+    log = history.path(run.run_id) / "epochs.jsonl"
+    log.write_bytes(
+        b'{"epoch":1}\r\nnull\n{"metrics":42}\n\xff\n'
+        + '{"epoch":2,"note":"a\u2028b"}\n'.encode()
+        + b'{"epoch":3,"note":"\xe2'
+    )
+    assert [e["epoch"] for e in history.epochs(run.run_id)] == [1, 2]
+    out = tmp_path / "epochs.csv"
+    export_runs(history, out, epochs=True)
+    with out.open(encoding="utf-8", newline="") as stream:
+        assert [row["epoch"] for row in csv.DictReader(stream)] == ["1", "2"]
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+def test_failed_export_keeps_previous_file(tmp_path, monkeypatch, fmt):
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path / "runs")
+    out = tmp_path / f"saved.{fmt}"
+    out.write_bytes(b"previous")
+
+    def fail(path, *args):
+        path.write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export, "_write_table", fail)
+    with pytest.raises(OSError, match="disk full"):
+        export_runs(history, out)
+    assert out.read_bytes() == b"previous"
+    assert not list(tmp_path.glob(".aime-*"))
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+def test_replace_filtered_export(tmp_path, fmt):
+    pd = pytest.importorskip("pandas")
+    if fmt == "parquet":
+        pytest.importorskip("pyarrow")
+    history = RunHistory(tmp_path / "runs")
+    for project in ("first", "second"):
+        history.create({"name": "模型"}, project=project, data_fingerprint="")
+    out = tmp_path / f"saved.{fmt}"
+    out.write_bytes(b"previous")
+    result = export_runs(history, out, project="second")
+    frame = pd.read_csv(out) if fmt == "csv" else pd.read_parquet(out)
+    assert result["rows"] == 1
+    assert frame["name"].tolist() == ["模型"]
+    assert frame["project"].tolist() == ["second"]
+
+
+def test_export_respects_read_only_file(tmp_path):
+    out = tmp_path / "saved.csv"
+    out.write_bytes(b"previous")
+    out.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError):
+            export_runs(RunHistory(tmp_path / "runs"), out)
+        assert out.read_bytes() == b"previous"
+    finally:
+        out.chmod(0o600)
+
+
+def test_export_preserves_linux_acl(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux POSIX ACL")
+    out = tmp_path / "saved.csv"
+    out.write_bytes(b"previous")
+    key = "system.posix_acl_access"
+    # Version 2, owner rw, named user denied, group r, mask r, other r.
+    import struct
+
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, uid) for tag, perm, uid in (
+        (1, 6, 0xffffffff), (2, 0, 65534), (4, 4, 0xffffffff), (16, 4, 0xffffffff), (32, 4, 0xffffffff)))
+    os.setxattr(out, key, acl)
+    history = RunHistory(tmp_path / "runs")
+    export_runs(history, out)
+    assert os.getxattr(out, key) == acl
+
+    def deny(*args):
+        raise PermissionError("ACL denied")
+
+    out.write_bytes(b"previous")
+    monkeypatch.setattr(os, "setxattr", deny)
+    with pytest.raises(PermissionError, match="ACL denied"):
+        export_runs(history, out)
+    assert out.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("error", [0, 1176, 1177])
+def test_windows_export_protects_original_on_move_failure(tmp_path, monkeypatch, error):
+    import ctypes
+    from types import SimpleNamespace
+
+    from ai_made_easy.core.runs.export import _windows_replace
+
+    out, staged = tmp_path / "saved.csv", tmp_path / "staged"
+    out.write_bytes(b"previous")
+    staged.write_bytes(b"new")
+
+    def replace(target, source, backup, *args):
+        assert backup and target == str(out) and source == str(staged)
+        if error != 1176:
+            out.rename(backup)
+        if not error:
+            staged.rename(out)
+        return not error
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(ReplaceFileW=replace),
+                        raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(str(code)), raising=False)
+    if error:
+        with pytest.raises(OSError, match=str(error)):
+            _windows_replace(staged, out)
+    else:
+        _windows_replace(staged, out)
+    assert out.read_bytes() == (b"previous" if error else b"new")
+    assert not list(tmp_path.glob(".aime-backup-*"))

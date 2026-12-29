@@ -17,6 +17,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,8 @@ class RunRecord:
 
     @classmethod
     def from_dict(cls, data: dict) -> RunRecord:
+        if not isinstance(data, dict):
+            raise ValueError("expected a run record object")
         known = {f for f in cls.__dataclass_fields__}
         return cls(**{k: v for k, v in data.items() if k in known})
 
@@ -180,16 +183,22 @@ class RunHistory:
         return records
 
     def epochs(self, run_id: str) -> list[dict]:
-        file = self.path(run_id) / "epochs.jsonl"
-        if not file.exists():
-            return []
-        out = []
-        for line in file.read_text(encoding="utf-8").splitlines():
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-        return out
+        return list(self.iter_epochs(run_id))
+
+    def iter_epochs(self, run_id: str) -> Iterator[dict]:
+        """Read one physical line at a time so a torn write affects only that event."""
+        try:
+            stream = (self.path(run_id) / "epochs.jsonl").open("rb")
+        except FileNotFoundError:
+            return
+        with stream:
+            for line in stream:
+                try:
+                    event = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and isinstance(event.get("metrics") or {}, dict):
+                    yield event
 
     # ------------------------------------------------------------- write
     def save(self, record: RunRecord) -> None:

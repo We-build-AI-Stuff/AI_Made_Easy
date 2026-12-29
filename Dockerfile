@@ -16,9 +16,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE constraints.txt ./
 COPY ai_made_easy ./ai_made_easy
-RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+RUN export PIP_CONSTRAINT=/app/constraints.txt && pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install ".[web,vision,vision-tasks,generative,audio,probabilistic,graph,rl,data,classic,umap,imbalance,explain,export,tuning,atari,tracking,hub]"
 
 RUN useradd --create-home --uid 1000 aime && mkdir -p /data && chown aime /data

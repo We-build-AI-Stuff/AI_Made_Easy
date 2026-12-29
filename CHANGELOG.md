@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Generated logistic regression scripts and searches handle scikit-learn 1.10,
+  including AutoML linear baselines. Passive-aggressive models use SGD on newer
+  versions and keep the original strength and search settings.
+- CSV and Parquet exports replace the destination only after writing succeeds.
+- Run history skips malformed epoch lines and non-object run records. Epoch
+  exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).
+
 ## 3.11.0
 
 Several GPUs on every platform, bigger models (bfloat16, sharding, quantization-aware

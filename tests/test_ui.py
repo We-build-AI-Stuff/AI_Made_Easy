@@ -49,16 +49,18 @@ def _node_ids(ctx, type_id=None):
 
 # ------------------------------------------------------------------ library
 
-def test_library_lists_every_block_and_searches(app):
+def test_library_lists_every_block_and_searches(app, qtbot):
     from ai_made_easy.ui.features.library import ROLE_TYPE, BlockLibrary
 
     lib = BlockLibrary(lambda t: QtCore.QMimeData())
+    qtbot.addWidget(lib)
     listed = set()
     it = QtWidgets.QTreeWidgetItemIterator(lib.tree)
     while it.value():
         if it.value().data(0, ROLE_TYPE):
             listed.add(it.value().data(0, ROLE_TYPE))
         it += 1
+    del it  # release the native iterator before filtering or destroying its tree
     assert listed == {b.type_id for b in get_registry().all()}
     lib.search.setText("lstm")
     visible = [i.data(0, ROLE_TYPE) for i in lib._visible_blocks()]
@@ -69,11 +71,11 @@ def test_library_lists_every_block_and_searches(app):
     assert placed and placed[0] in visible
 
 
-def test_library_drag_payload_creates_canvas_nodes(app):
-    from ai_made_easy.ui.canvas import CanvasController, block_mime_data
+def test_library_drag_payload_creates_canvas_nodes(ctx):
+    from ai_made_easy.ui.canvas import block_mime_data
     from ai_made_easy.ui.canvas.node_factory import node_type_for
 
-    CanvasController()  # registers node classes, as the app does at start-up
+    # Use the workbench fixture so the canvas has a parent and orderly teardown.
     mime = block_mime_data("core.conv2d")
     assert mime.hasFormat("OdenGraphQt/nodes")
     assert node_type_for("core.conv2d") in bytes(mime.data("OdenGraphQt/nodes")).decode()
@@ -200,6 +202,31 @@ def test_delete_selection_and_select_all(ctx, app):
     assert len(_node_ids(ctx)) == before - 1
     ctx.act_select_all()
     assert len(ctx.canvas.selected_ids()) == before - 1
+
+
+def test_switching_themes_keeps_the_style(ctx, app):
+    """Setting the style again deletes the old one, which widgets still alive (another
+    window waiting to be deleted) may use: that crashed opening a second window."""
+    import shiboken6
+
+    before = app.style()
+    ctx.act_theme_light()
+    ctx.act_theme_dark()
+    assert shiboken6.isValid(before) and app.style() is before
+    sheet = app.styleSheet()
+    restyled = []
+
+    class Probe(QtWidgets.QWidget):
+        def changeEvent(self, event):  # noqa: ANN001, N802 (Qt name)
+            restyled.append(event.type())
+
+    probe = Probe()
+    app.processEvents()
+    restyled.clear()
+    ctx.theme.apply(app, ctx.theme.active())        # a second window, the same theme
+    app.processEvents()
+    assert app.styleSheet() == sheet and not restyled
+    probe.deleteLater()
 
 
 def test_theme_switch_updates_canvas_tokens(ctx, app):
