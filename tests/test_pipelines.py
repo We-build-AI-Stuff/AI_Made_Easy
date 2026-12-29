@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -262,3 +263,56 @@ def test_pipeline_failure_reports_stage_and_reason(tmp_path, monkeypatch):
     assert store.get(record.pipeline_id).message == "train: cannot load weights"
     assert events[-1]["type"] == "pipeline_done"
     assert events[-1]["message"] == record.message
+
+
+@pytest.mark.parametrize("missing", ["model_dir", "metadata.json", "model/model_def.py", "model.onnx"])
+def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing):
+    data = pipeline([stage("t", "pipeline.train", design="embedded:student"),
+                     stage("x", "pipeline.export", formats="onnx")], [("t", "x")])
+    mgr, store, first = _runner(tmp_path, data)
+    model = tmp_path / "trained"
+    model.mkdir()
+    calls = []
+
+    def execute(self, stage, inputs):
+        calls.append(stage.id)
+        if stage.id == "t":
+            model.mkdir(exist_ok=True)
+            return {"output": {"model_dir": str(model)}}
+        folder = store.workspace(self.pipeline_id, stage.id)
+        (folder / "model").mkdir(parents=True)
+        (folder / "model/model_def.py").touch()
+        (folder / "metadata.json").write_text("{}", encoding="utf-8")
+        path = folder / "model.onnx"
+        path.write_bytes(b"model")
+        return {"output": {**inputs[0], "path": str(folder), "exports": {"onnx": str(path)}}}
+
+    monkeypatch.setattr(PipelineRunner, "_execute", execute)
+    first.start()
+    record = first.wait(30)
+    assert record.state == "finished", record.message
+    assert calls == ["t", "x"]
+    scans = []
+    scan = store.list
+
+    def counted():
+        scans.append(True)
+        return scan()
+
+    monkeypatch.setattr(store, "list", counted)
+    cached = resume(mgr, store, record.pipeline_id).wait(30)
+    assert cached.stages["x"]["state"] == "cached"
+    assert len(scans) == 1
+    folder = Path(record.stages["x"]["output"]["path"])
+    if missing == "model_dir":
+        model.rmdir()
+    else:
+        (folder / missing).unlink()
+    keep = folder / "notes.txt"
+    keep.write_text("keep", encoding="utf-8")
+    calls.clear()
+    again = resume(mgr, store, cached.pipeline_id).wait(30)
+    assert again.state == "finished", again.message
+    assert calls == (["t", "x"] if missing == "model_dir" else ["x"])
+    assert Path(again.stages["x"]["output"]["exports"]["onnx"]).is_file()
+    assert keep.read_text(encoding="utf-8") == "keep"
