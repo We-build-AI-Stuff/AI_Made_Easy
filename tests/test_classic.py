@@ -108,3 +108,26 @@ def test_passive_aggressive_preserves_strength_and_grid(kind):
     assert namespace["PARAM_GRID"] == {"model__" + key: [0.1, 1.0]}
     if key == "eta0":
         assert model.learning_rate == "pa1" and model.penalty is None
+
+
+@pytest.mark.parametrize(("kind", "loss"), [("classifier", "squared_hinge"),
+                                            ("regressor", "squared_epsilon_insensitive")])
+def test_squared_passive_aggressive_search(kind, loss):
+    from sklearn.model_selection import GridSearchCV
+
+    from ai_made_easy.core.codegen.training_gen import generate_training
+
+    graph = pipeline("online", [
+        ("data.sklearn", {"dataset": "wine" if kind == "classifier" else "diabetes"}),
+        ("ml.passive_aggressive_" + kind, {}),
+        ("ml.hyperparameter_search", {"param_grid": f"C: 0.1, 1.0; loss: {loss}"})])
+    namespace = {"__name__": "generated"}
+    exec(generate_training(graph, "sklearn"), namespace)
+    search = GridSearchCV(namespace["build_pipeline"](), namespace["PARAM_GRID"],
+                          cv=2, error_score="raise")
+    search.fit([[0.0], [1.0]] * 10, [0, 1] * 10)
+    model = search.best_estimator_.named_steps["model"]
+    if hasattr(model, "C"):
+        assert model.loss == loss
+    else:
+        assert model.learning_rate == "pa2"

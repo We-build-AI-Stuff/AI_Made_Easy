@@ -17,7 +17,7 @@ choosing the next version. No open issues were listed on 2026-12-28.
    (#89) and group thresholds on reordered rows (#90).
 4. **Check compatibility before shipping.** CI and Docker use PyTorch below 2.16
    while graph training and ONNX/OpenVINO export depend on TorchScript. Use
-   `pip install -c constraints.txt -e ".[torch,vision,export]"` to reproduce locally.
+   `pip install -c constraints.txt -e ".[dev,torch,vision,vision-tasks,graph,export,openvino]"` to reproduce locally.
    Evaluate #91 separately. Compare
    ONNX outputs on every sample, including repeated Mask2Former runs. Keep the
    existing exporter until parity is demonstrated. Run desktop, web and CLI
