@@ -207,3 +207,12 @@ def _close_windows_at_exit():
         if ctx is not None:
             ctx.project_store.mark_clean()   # no "save changes?" prompt
             window.close()
+
+
+@pytest.fixture(scope="session")
+def qapp_args(qapp_args):
+    """pytest-qt may create QApplication before the desktop app fixture runs."""
+    from ai_made_easy.ui.app import _ensure_qt_plugin_path
+
+    _ensure_qt_plugin_path()
+    return qapp_args

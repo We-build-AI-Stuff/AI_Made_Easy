@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -385,3 +386,16 @@ def test_autosave_recovery_and_recent_files(ctx, app, tmp_path):
     menu = QtWidgets.QMenu()
     ctx.populate_recent(menu)
     assert menu.actions()[0].text().split("\t")[0] == "p.json"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="stdlib has distutils")
+def test_canvas_starts_without_site_startup_hooks():
+    """Keep the installed packages available but skip .pth processing."""
+    import subprocess
+
+    code = """
+import sys
+sys.path[:] = sys.argv[1:]
+from ai_made_easy.ui.canvas import CanvasController
+"""
+    subprocess.run([sys.executable, "-S", "-c", code, *sys.path], check=True, timeout=60)
