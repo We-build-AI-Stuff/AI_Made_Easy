@@ -81,15 +81,17 @@ def test_pytorch_script_contract():
         assert fragment in code, fragment
 
 
-@pytest.mark.parametrize(("platform", "engine", "expected"), [
-    ("win32", "fbgemm", "qnnpack"),
-    ("linux", "fbgemm", "fbgemm"),
+@pytest.mark.parametrize(("platform", "engine", "supported", "expected"), [
+    ("win32", "fbgemm", ("fbgemm", "qnnpack"), "qnnpack"),
+    ("win32", "fbgemm", ("fbgemm",), "fbgemm"),
+    ("win32", "none", ("x86",), "x86"),
+    ("linux", "fbgemm", ("fbgemm", "qnnpack"), "fbgemm"),
 ])
-def test_quantized_engine_selection(platform, engine, expected):
+def test_quantized_engine_selection(platform, engine, supported, expected):
     source = generate_training(load("mlp_mnist.json"), "pytorch")
     function = next(node for node in ast.parse(source).body
                     if isinstance(node, ast.FunctionDef) and node.name == "quantized_engine")
-    quantized = SimpleNamespace(supported_engines=("fbgemm", "qnnpack"), engine=engine)
+    quantized = SimpleNamespace(supported_engines=supported, engine=engine)
     namespace = {"sys": SimpleNamespace(platform=platform),
                  "torch": SimpleNamespace(backends=SimpleNamespace(quantized=quantized))}
     exec(compile(ast.Module(body=[function], type_ignores=[]), "<quantized_engine>", "exec"),
