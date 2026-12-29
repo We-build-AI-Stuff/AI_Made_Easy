@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -52,18 +53,32 @@ def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
     return rows
 
 
+def _windows_replace(staged: Path, target: Path) -> None:
+    import ctypes
+
+    # A backup protects the old file on errors 1176 and 1177. Keep it outside
+    # the staging directory so cleanup cannot remove it if recovery fails.
+    backup = target.with_name(f".aime-backup-{uuid.uuid4().hex}")
+    replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    if replace(str(target), str(staged), str(backup), 0, None, None):
+        backup.unlink(missing_ok=True)
+        return
+    error = ctypes.WinError(ctypes.get_last_error())
+    if backup.exists():
+        try:
+            backup.rename(target)  # Windows refuses to overwrite a concurrent writer.
+        except OSError as exc:
+            raise OSError(f"Could not restore {target}. Previous export saved at {backup}") from exc
+    raise error
+
+
 def _replace_export(staged: Path, target: Path) -> None:
     """Keep existing access rules. Abort the replacement if copying them fails."""
     if not target.exists():
         staged.replace(target)
         return
     if sys.platform == "win32":
-        import ctypes
-
-        # ReplaceFileW keeps the destination DACL. Do not ignore merge errors.
-        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
-        if not replace(str(target), str(staged), None, 0, None, None):
-            raise ctypes.WinError(ctypes.get_last_error())
+        _windows_replace(staged, target)
         return
     info = target.stat()
     if (info.st_uid, info.st_gid) != (staged.stat().st_uid, staged.stat().st_gid):

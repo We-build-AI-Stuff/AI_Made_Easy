@@ -59,8 +59,14 @@ PARAM_GRID = {
 {% endfor %}
 }
 {% if est.cls.startswith("PassiveAggressive") %}
-if "model__C" in PARAM_GRID and not isinstance({{ est.cls }}, type):
-    PARAM_GRID["model__eta0"] = PARAM_GRID.pop("model__C")
+if not isinstance({{ est.cls }}, type):
+    if "model__C" in PARAM_GRID:
+        PARAM_GRID["model__eta0"] = PARAM_GRID.pop("model__C")
+    if "model__loss" in PARAM_GRID:
+        # SGD expresses squared passive-aggressive losses through PA-II.
+        loss = "{{ 'hinge' if est.cls.endswith('Classifier') else 'epsilon_insensitive' }}"
+        rates = {loss: "pa1", "squared_" + loss: "pa2"}
+        PARAM_GRID["model__learning_rate"] = [rates[name] for name in PARAM_GRID.pop("model__loss")]
 {% endif %}
 {% endif %}
 {% if text %}
