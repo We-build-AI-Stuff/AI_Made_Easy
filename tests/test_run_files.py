@@ -180,3 +180,32 @@ def test_windows_export_protects_original_on_move_failure(tmp_path, monkeypatch,
         _windows_replace(staged, out)
     assert out.read_bytes() == (b"previous" if error else b"new")
     assert not list(tmp_path.glob(".aime-backup-*"))
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+def test_epoch_metrics_cannot_replace_row_identity(tmp_path, fmt):
+    if fmt == "parquet":
+        pd = pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+    history = RunHistory(tmp_path / "runs")
+    run = history.create({"name": "demo"}, data_fingerprint="")
+    log = history.path(run.run_id) / "epochs.jsonl"
+    log.write_text(
+        '{"epoch":7,"metrics":{"metric.epoch":12,"metric.loss":2}}\n'
+        '{"epoch":8,"metrics":{"epoch":13,"run_id":4,"name":5,"metric.epoch":14}}\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / f"epochs.{fmt}"
+    result = export_runs(history, out, epochs=True)
+    assert result["columns"] == 8
+    if fmt == "csv":
+        with out.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+    else:
+        rows = pd.read_parquet(out).to_dict("records")
+    assert [row["run_id"] for row in rows] == [run.run_id] * 2
+    assert [row["name"] for row in rows] == [run.name] * 2
+    assert [int(row["epoch"]) for row in rows] == [7, 8]
+    assert [float(row["metric.metric.epoch"]) for row in rows] == [12, 14]
+    assert float(rows[0]["metric.loss"]) == 2
+    assert [float(rows[1][f"metric.{k}"]) for k in ("epoch", "run_id", "name")] == [13, 4, 5]

@@ -2,13 +2,16 @@
 
 One row per run: identity, status, timing, where it trained, then ``param.<node.key>``,
 ``final.<metric>`` and ``best.<metric>`` columns. ``epochs=True`` writes one row per
-epoch instead (``run_id``, ``epoch``, then every metric).
+epoch instead (``run_id``, ``name``, ``epoch``, then every numeric metric).
+Metrics sharing these names gain a ``metric.`` prefix. An existing ``metric.epoch``
+becomes ``metric.metric.epoch``, even if the conflict only appears in a later row.
 """
 from __future__ import annotations
 
 import csv
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -19,6 +22,7 @@ from pathlib import Path
 from ai_made_easy.core.runs.history import RunHistory
 
 FORMATS = ("csv", "parquet")
+_RESERVED_METRIC = re.compile(r"(?:metric\.)*(?:run_id|name|epoch)")
 
 
 def _cell(value):  # noqa: ANN001, ANN202
@@ -51,8 +55,10 @@ def _iter_epoch_rows(history: RunHistory, project: str | None) -> Iterator[dict]
     for rec in reversed(history.list(project=project)):
         for event in history.iter_epochs(rec.run_id):
             row = {"run_id": rec.run_id, "name": rec.name, "epoch": event.get("epoch")}
-            row.update({k: v for k, v in (event.get("metrics") or {}).items()
-                        if isinstance(v, (int, float))})
+            for key, value in (event.get("metrics") or {}).items():
+                if isinstance(value, (int, float)):
+                    column = f"metric.{key}" if _RESERVED_METRIC.fullmatch(key) else key
+                    row[column] = value
             yield row
 
 

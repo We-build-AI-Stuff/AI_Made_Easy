@@ -124,6 +124,13 @@ Each run row has its identity, status, timing and backend, then `param.<block.pa
 `final.<metric>` and `best.<metric>` columns. The desktop app has **Export ▸ Run
 History**, and the web API has `GET /api/export/runs?format=parquet`.
 
+Epoch tables reserve `run_id`, `name` and `epoch` for the run and its position
+in training. A metric with one of those names gets a `metric.` prefix in both
+CSV and Parquet. Each existing prefix on a reserved name moves one level deeper,
+so `epoch` and `metric.epoch` metrics appear as `metric.epoch` and
+`metric.metric.epoch`. This rule applies across rows and projects. Other names
+such as `loss` and `metric.loss` stay unchanged.
+
 Epoch CSV exports read each run log once. Metrics that appear later get their
 own columns, with blank cells for earlier epochs. The exporter buffers up to
 1 MiB of encoded rows before using a temporary file beside the destination.
