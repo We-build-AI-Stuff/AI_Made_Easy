@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CSV and Parquet epoch exports preserve run IDs, names and epoch numbers when
+  a metric shares the same name. Conflicting metrics gain a `metric.` prefix.
 - Epoch CSV exports use a bounded buffer for long histories and keep metrics first seen in later epochs.
 
 - Opening another desktop window with the same theme avoids resetting Qt styles.
