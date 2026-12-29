@@ -8,6 +8,8 @@
   Ineligible runs explain which export path to use before checking optional packages.
 - Try it and deployment packages can use fitted group thresholds. Invalid settings
   leave the previous thresholds in effect. File predictions support per-row explanations.
+- Live training charts receive pending epoch updates before the final run status,
+  including when training finishes during the initial history replay.
 - Sequence decoders use matching boolean masks for padding and future tokens.
 
 - Generated logistic regression scripts and searches handle scikit-learn 1.10,

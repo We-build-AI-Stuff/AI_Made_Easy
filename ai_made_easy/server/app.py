@@ -434,10 +434,14 @@ def create_app(*, token: str | None = None, projects_dir: str | Path | None = No
                 record = mgr.history.get(run_id)
                 # nothing will change a run no process is running: report it and stop
                 stale = idle >= _STALE_POLLS and not mgr.is_live(run_id)
-                if (record.status != "running" or stale) and queue.empty():
-                    await ws.send_json({"type": "status", "status": record.status,
-                                        "final_metrics": record.final_metrics})
-                    break
+                if record.status != "running" or stale:
+                    # The worker schedules each epoch with call_soon_threadsafe before
+                    # finalizing history. Those callbacks may still be waiting to run.
+                    await asyncio.sleep(0)
+                    if queue.empty():
+                        await ws.send_json({"type": "status", "status": record.status,
+                                            "final_metrics": record.final_metrics})
+                        break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=2.0)
                 except TimeoutError:

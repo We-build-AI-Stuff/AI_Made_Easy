@@ -285,3 +285,37 @@ print(sorted(set(counts)))
     assert out.returncode == 0, out.stderr[-2000:]
     counts = json.loads(out.stdout.strip())
     assert len(counts) == 1 and counts[0] > 400, counts
+
+
+def test_websocket_drains_scheduled_epochs_before_status(client, monkeypatch):
+    """Finish on a worker after replay, before the event loop processes its callbacks."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    mgr = api.manager()
+    run_id = mgr.history.create(tiny_classifier_dict(), data_fingerprint="").run_id
+    pending = []
+
+    def finish():
+        for i in range(1, 4):
+            event = {"type": "epoch", "epoch": i, "metrics": {"loss": 1 / i}}
+            mgr.history.append_epoch(run_id, event)
+            pending[0](run_id, event)
+        mgr.history.finalize(run_id, "finished", 0)
+
+    def complete_after_replay(_):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(finish).result(timeout=10)
+
+    monkeypatch.setattr(mgr, "subscribe", pending.append)
+    monkeypatch.setattr(mgr, "unsubscribe", pending.remove)
+    monkeypatch.setattr(mgr, "latest_samples", complete_after_replay)
+    with client.websocket_connect(f"/api/runs/{run_id}/events") as ws:
+        events = []
+        while True:
+            event = ws.receive_json()
+            if event["type"] == "status":
+                assert event["status"] == "finished"
+                break
+            events.append(event["epoch"])
+    assert events == [1, 2, 3]
+    assert not pending
