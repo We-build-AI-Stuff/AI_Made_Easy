@@ -144,3 +144,54 @@ def test_close_during_detection_discards_late_result(app, monkeypatch):  # noqa:
         release.set()
     assert pending.result(timeout=5) == ({"summary": "late"}, "")
     app.processEvents()
+
+
+@pytest.mark.parametrize("field", ["path", "target"])
+def test_editing_detected_inputs_requires_new_detection(app, qtbot, field):  # noqa: F811
+    from ai_made_easy.ui.features.wizard import NewProjectWizard
+
+    dialog = NewProjectWizard(None)
+    qtbot.addWidget(dialog)
+    _select_task(dialog, "binary")
+    dialog.next.click()
+    dialog.use_own.setChecked(True)
+    dialog.path.setText("first.csv")
+    dialog._on_detected({"summary": "first table", "tasks": ["binary"]}, "")
+    assert dialog.next.isEnabled()
+    getattr(dialog, field).setText("changed")
+    assert dialog._facts is None
+    assert "first table" not in dialog.facts_label.text()
+    assert not dialog.next.isEnabled() and dialog.detect_btn.isEnabled()
+
+
+def test_wizard_ignores_older_detection_when_data_changes(app, qtbot, monkeypatch):  # noqa: F811
+    import threading
+
+    from ai_made_easy.ui.features import wizard
+
+    release = threading.Event()
+
+    def detect(path, target, task):
+        if path == "first.csv":
+            release.wait(5)
+        return {"summary": path, "tasks": [task]}
+
+    monkeypatch.setattr(wizard.api, "detect_data", detect)
+    dialog = wizard.NewProjectWizard(None)
+    qtbot.addWidget(dialog)
+    _select_task(dialog, "binary")
+    dialog.next.click()
+    dialog.use_own.setChecked(True)
+    dialog.path.setText("first.csv")
+    dialog.detect_btn.click()
+    old = dialog._jobs["detect"]
+    try:
+        dialog.path.setText("second.csv")
+        assert dialog.detect_btn.isEnabled()
+        dialog.detect_btn.click()
+        _wait(app, lambda: dialog._facts is not None, timeout=3)
+    finally:
+        release.set()
+    old.result(timeout=5)
+    dialog._deliver()
+    assert dialog._facts["summary"] == "second.csv" and dialog.next.isEnabled()

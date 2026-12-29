@@ -296,3 +296,45 @@ test("multi-objective AutoML: accuracy against latency, Pareto front", async ({ 
   await expect(insights.getByTestId("parallel-chart").locator("polyline")).toHaveCount(3);
   await expect(insights.getByTestId("importance")).toContainText("at least 4 finished trials");
 });
+
+test("wizard rejects an older detection and requires a fresh scan after edits", async ({ page }) => {
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/wizard/detect", async (route) => {
+    const { path } = route.request().postDataJSON();
+    if (path === "first.csv") await delayed;
+    await route.fulfill({ json: { source: path, summary: path, details: [], warnings: [],
+      classes: [], tasks: ["density_estimation"] } });
+  });
+  await fileMenu(page, "new-project");
+  await page.getByTestId("task-density_estimation").click();
+  const next = page.getByTestId("wizard-next");
+  await next.click();
+  await page.getByTestId("own-data").check();
+  const source = page.getByTestId("wizard-path");
+  await source.fill("first.csv");
+  const started = page.waitForRequest("**/wizard/detect");
+  const finished = page.waitForResponse((response) => response.url().endsWith("/wizard/detect")
+    && response.request().postDataJSON().path === "first.csv");
+  await page.getByTestId("detect").click();
+  await started;
+  try {
+    await source.fill("second.csv");
+    await expect(next).toBeDisabled();
+    await expect(page.getByRole("button", { name: "3. Budget" })).toBeDisabled();
+    await page.getByTestId("detect").click();
+    await expect(page.getByTestId("facts")).toContainText("second.csv");
+  } finally {
+    release();
+  }
+  await (await finished).finished();
+  await expect(page.getByTestId("facts")).toContainText("second.csv");
+  await next.click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(source).toHaveValue("second.csv");
+  await page.locator("#wiz-target").fill("label");
+  await expect(page.getByTestId("facts")).toHaveCount(0);
+  await expect(next).toBeDisabled();
+  await page.getByLabel(/Use demo data/).check();
+  await expect(next).toBeEnabled();
+});

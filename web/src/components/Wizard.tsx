@@ -1,6 +1,6 @@
 // New-project wizard: pick a task, point at data (or use demo data), set a budget, then
 // pick one of the ranked recipes, or let AutoML search them.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
 import { useStore } from "../state";
@@ -58,34 +58,47 @@ function TaskStep({ tasks, task, pick }: {
   );
 }
 
-function DataStep({ task, facts, setFacts, modality, setModality }: {
+type DataInput = { own: boolean; path: string; target: string };
+
+function DataStep({ task, facts, setFacts, input, setInput, modality, setModality }: {
+  input: DataInput; setInput: (input: DataInput) => void;
   task: WizardTask; facts: DataFacts | null; setFacts: (f: DataFacts | null) => void;
   modality: string; setModality: (m: string) => void;
 }) {
   const { notify } = useStore();
-  const [own, setOwn] = useState(!!facts);
-  const [path, setPath] = useState(facts?.source ?? "");
-  const [target, setTarget] = useState(facts?.target ?? "");
+  const { own, path, target } = input;
   const [busy, setBusy] = useState(false);
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
+  const edit = (patch: Partial<DataInput>) => {
+    request.current++;
+    setBusy(false);
+    setFacts(null);
+    setInput({ ...input, ...patch });
+  };
   const detect = async () => {
+    const id = ++request.current;
     setBusy(true);
+    setFacts(null);
     try {
-      setFacts(await api.detect(path, target, task.id));
+      const result = await api.detect(path, target, task.id);
+      if (id !== request.current) return;
+      if (result.error) throw new Error(result.error);
+      setFacts(result);
     } catch (e) {
-      notify(String((e as Error).message), true);
-      setFacts(null);
+      if (id === request.current) notify(String((e as Error).message), true);
     } finally {
-      setBusy(false);
+      if (id === request.current) setBusy(false);
     }
   };
   const fits = !facts || facts.tasks.includes(task.id);
   return (
     <>
       <label className="dim"><input type="radio" checked={!own}
-                                    onChange={() => { setOwn(false); setFacts(null); }} /> Use demo data
+                                    onChange={() => edit({ own: false })} /> Use demo data
         (each recipe brings a small dataset, no files needed)</label><br />
       <label className="dim"><input type="radio" checked={own} data-testid="own-data"
-                                    onChange={() => setOwn(true)} /> Use my data</label>
+                                    onChange={() => edit({ own: true })} /> Use my data</label>
       {!own && task.demo_modalities.length > 1 && (
         <div className="field" style={{ marginTop: 10 }}>
           <label htmlFor="wiz-modality">Kind of data</label>
@@ -98,15 +111,15 @@ function DataStep({ task, facts, setFacts, modality, setModality }: {
         <div style={{ marginTop: 10 }}>
           <div className="field"><label htmlFor="wiz-path">File or folder on the server</label>
             <input id="wiz-path" data-testid="wizard-path" placeholder="/data/churn.csv or /data/images/"
-                   value={path} onChange={(e) => setPath(e.target.value)} />
+                   value={path} onChange={(e) => edit({ path: e.target.value })} />
             <div className="help">A table (.csv, .tsv, .parquet, .xlsx), a folder of images (with or
               without one sub-folder per class), a COCO / YOLO / VOC / images + masks folder, or node +
               edge tables (add a graph table for many graphs).
               {task.data_kinds.length > 0 && ` This task reads: ${task.data_kinds.join(", ").replace(/_/g, " ")}.`}
             </div></div>
           <div className="field"><label htmlFor="wiz-target">Target column (tables, optional)</label>
-            <input id="wiz-target" value={target} onChange={(e) => setTarget(e.target.value)} /></div>
-          <button className="primary" disabled={!path || busy} onClick={detect}
+            <input id="wiz-target" value={target} onChange={(e) => edit({ target: e.target.value })} /></div>
+          <button className="primary" disabled={!path.trim() || busy} onClick={detect}
                   data-testid="detect">{busy ? "Reading…" : "Detect"}</button>
           {facts && (
             <div style={{ marginTop: 10 }} data-testid="facts">
@@ -214,6 +227,10 @@ export function NewProjectWizard({ onClose, onCreated, onAutoml, initialFacts = 
   const [tasks, setTasks] = useState<WizardTask[]>([]);
   const [task, setTask] = useState<WizardTask | null>(null);
   const [facts, setFacts] = useState<DataFacts | null>(initialFacts);
+  const [input, setInput] = useState<DataInput>({
+    own: !!initialFacts, path: initialFacts?.source ?? "", target: initialFacts?.target ?? "",
+  });
+  const dataReady = !input.own || (!!facts && !facts.error);
   const [modality, setModality] = useState("");
   const [budget, setBudget] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<RecipeSuggestion[] | null>(null);
@@ -240,15 +257,18 @@ export function NewProjectWizard({ onClose, onCreated, onAutoml, initialFacts = 
     .map(([k, v]) => [k, k === "device" ? v : Number(v)])), [budget]);
   useEffect(() => {
     if (step !== 3 || !task) return;
+    let active = true;
     setRows(null);
     api.recommend({ task: task.id, facts, budget: budgetValues, modality: facts ? "" : modality })
       .then((r) => {
+        if (!active) return;
         setRows(r.suggestions);
         const first = r.suggestions.find((s) => s.ready) ?? r.suggestions[0];
         setChosen(first?.recipe.id ?? "");
         setKnobs({});
       })
-      .catch((e) => { notify(String(e.message), true); setRows([]); });
+      .catch((e) => { if (active) { notify(String(e.message), true); setRows([]); } });
+    return () => { active = false; };
   }, [step, task, facts, budgetValues, modality, notify]);
 
   const pickTask = (t: WizardTask) => {
@@ -286,7 +306,7 @@ export function NewProjectWizard({ onClose, onCreated, onAutoml, initialFacts = 
       notify(String((e as Error).message), true);
     }
   };
-  const canNext = step === 0 ? !!task : step === 1 ? true : step === 2;
+  const canNext = step === 0 ? !!task : step === 1 ? dataReady : step === 2;
   const pick = rows?.find((r) => r.recipe.id === chosen);
   return (
     <Modal wide title={`New project — ${STEPS[step]}${task && step ? `: ${task.label}` : ""}`} onClose={onClose}
@@ -320,12 +340,12 @@ export function NewProjectWizard({ onClose, onCreated, onAutoml, initialFacts = 
            </>}>
       <div className="tabs" style={{ marginBottom: 10 }}>
         {STEPS.map((s, i) => (
-          <button key={s} className={step === i ? "active" : ""} disabled={i > 0 && !task}
+          <button key={s} className={step === i ? "active" : ""} disabled={(i > 0 && !task) || (i > 1 && !dataReady)}
                   onClick={() => setStep(i)}>{i + 1}. {s}</button>))}
       </div>
       <div data-testid="wizard">
         {step === 0 && <TaskStep tasks={tasks} task={task} pick={pickTask} />}
-        {step === 1 && task && <DataStep task={task} facts={facts} setFacts={setFacts}
+        {step === 1 && task && <DataStep task={task} input={input} setInput={setInput} facts={facts} setFacts={setFacts}
                                          modality={modality} setModality={setModality} />}
         {step === 2 && <BudgetStep budget={budget} setBudget={setBudget} />}
         {step === 3 && <RecipeStep rows={rows} chosen={chosen} knobs={knobs} setKnobs={setKnobs}
