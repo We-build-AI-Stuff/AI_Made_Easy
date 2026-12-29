@@ -791,7 +791,15 @@ def group_cut(item, column: str, cuts: dict, default: float) -> tuple[float, str
     elif isinstance(group, float) and group.is_integer():
         keys = [str(group), str(int(group))]
     elif isinstance(group, int) and not isinstance(group, bool):
-        keys = [str(group), str(float(group))]
+        keys = [str(group)]
+        # Only try a CSV float spelling if it preserves the exact ID.
+        try:
+            numeric = float(group)
+        except OverflowError:
+            pass
+        else:
+            if numeric == group:
+                keys.append(str(numeric))
     else:
         keys = [str(group)]
     found = next((k for k in keys if k in cuts), None)
