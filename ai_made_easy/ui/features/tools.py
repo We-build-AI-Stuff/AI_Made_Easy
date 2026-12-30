@@ -25,9 +25,17 @@ class Background(QtCore.QObject):
     def start(self, fn) -> None:  # noqa: ANN001
         def work() -> None:
             try:
-                self.done.emit(fn(), "")
+                result, error = fn(), ""
             except Exception as exc:  # noqa: BLE001 — shown to the user
-                self.done.emit(None, str(exc))
+                result, error = None, str(exc)
+            try:
+                self.done.emit(result, error)
+            except RuntimeError:
+                # The window may have destroyed its child while the task was running.
+                from shiboken6 import isValid
+
+                if isValid(self):
+                    raise
 
         threading.Thread(target=work, daemon=True).start()
 

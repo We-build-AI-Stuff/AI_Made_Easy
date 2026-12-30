@@ -205,18 +205,47 @@ class ExportActions:
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted and dialog.path:
             self.act_new_from_task(initial_path=dialog.path)
 
+    _writing_history = False
+
     def act_export_runs(self, *_):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self.window, "Export Run History", str(Path(self._last_dir()) / "runs.csv"),
+        self._export_history(epochs=False)
+
+    def act_export_epochs(self, *_):
+        self._export_history(epochs=True)
+
+    def _export_history(self, *, epochs: bool) -> None:
+        from ai_made_easy.ui.features.tools import Background
+
+        if self._writing_history:
+            self.status_message.emit("A history export is already in progress.")
+            return
+        title = "Export Epoch History" if epochs else "Export Run History"
+        name = "epochs.csv" if epochs else "runs.csv"
+        path, selected = QtWidgets.QFileDialog.getSaveFileName(
+            self.window, title, str(Path(self._last_dir()) / name),
             "CSV (*.csv);;Parquet (*.parquet)")
         if not path:
             return
-        try:
-            result = api_module().export_runs(path, project=None)
-        except ValueError as exc:
-            QtWidgets.QMessageBox.warning(self.window, "Export Run History", str(exc))
-            return
-        self.status_message.emit(f"Wrote {result['rows']} run(s) to {result['path']}")
+        # An explicit extension wins. Preserve the exact path confirmed in the dialog.
+        fmt = "parquet" if not Path(path).suffix and "*.parquet" in selected else ""
+        worker = Background(self.window)
+
+        def finished(result, error: str) -> None:  # noqa: ANN001
+            self._writing_history = False
+            worker.deleteLater()
+            if result is None:
+                self.status_message.emit("History export failed.")
+                QtWidgets.QMessageBox.warning(self.window, title, error)
+                return
+            unit = "epoch" if epochs else "run"
+            count = result["rows"]
+            self.status_message.emit(
+                f"Wrote {count} {unit}{'' if count == 1 else 's'} to {result['path']}")
+
+        worker.done.connect(finished)
+        self._writing_history = True
+        self.status_message.emit(f"Exporting {'epoch' if epochs else 'run'} history…")
+        worker.start(lambda: api_module().export_runs(path, epochs=epochs, fmt=fmt))
 
     def _delete_model(self, name: str, version: int) -> None:
         answer = QtWidgets.QMessageBox.question(

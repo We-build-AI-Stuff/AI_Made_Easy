@@ -36,7 +36,7 @@ def export_runs(out: str, *, project: str | None = None, fmt: str = "",
 
     try:
         return _export(manager().history, out, project=project, fmt=fmt, epochs=epochs)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise ApiError(str(exc)) from exc
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop Export menu now includes Epoch History. Run and epoch exports
+  write in the background and report the row count or a file error.
 - The desktop canvas loads on Python 3.12+ when hidden startup files prevent
   setuptools from providing its distutils compatibility module automatically.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
