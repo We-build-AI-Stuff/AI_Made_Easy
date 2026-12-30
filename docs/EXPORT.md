@@ -119,7 +119,8 @@ GPT-2's and can differ on rare characters (combining accents).
 When llama-cpp-python is installed, the file is loaded on the CPU with a float32 cache
 and checked token by token against PyTorch. Where supported, validation disables
 GPU offloading for individual operations as well as whole layers. This keeps
-hardware-specific rounding out of the comparison. You can still use GPU acceleration
+hardware-specific rounding out of the comparison. A NaN or infinity in either
+model's token scores fails the check, including for quantized files. You can still use GPU acceleration
 when running the exported model. llama.cpp's default float16 cache alone
 moves the logits by about 5e-4. Any other design lists GGUF as unavailable, with the
 reason.

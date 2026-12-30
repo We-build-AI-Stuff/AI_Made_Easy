@@ -288,6 +288,8 @@ def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
     worst = 0.0
     for r, g in zip(refs, outs, strict=True):
         g = np.asarray(g, np.float64).reshape(r.shape)
+        if kind == "tokens" and not (np.isfinite(r).all() and np.isfinite(g).all()):
+            return Check({}, False, "cannot compare non-finite token scores")
         diff = float(np.abs(g - r).max()) if r.size else 0.0
         diffs.append(diff)
         worst = max(worst, diff / _scale(r))

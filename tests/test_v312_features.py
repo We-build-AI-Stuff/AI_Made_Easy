@@ -796,3 +796,17 @@ def test_gguf_cpu_validation_handles_old_and_new_llama_bindings():
 
     assert legacy(**llama_validation_options(legacy)) == (0, 0, 0, False)
     assert current(**llama_validation_options(current)) == (False, False, (0, 0, 0, False))
+
+
+@pytest.mark.parametrize("quantized", [True, False])
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+def test_gguf_rejects_nonfinite_token_scores(quantized, invalid):
+    import numpy as np
+
+    from ai_made_easy.core.deploy.exporters import compare
+
+    clean = np.array([[[1.0, 0.0]]])
+    broken = np.array([[[invalid, 0.0]]])
+    for source, output in [(clean, broken), (broken, clean), (broken, broken)]:
+        result = compare("tokens", quantized, [source], [output])
+        assert not result.ok and "non-finite" in result.note

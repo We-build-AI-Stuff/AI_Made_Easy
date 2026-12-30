@@ -447,6 +447,8 @@ def _check(model_dir: Path, path: Path, quant: str = "") -> dict:
         llm.reset()
         llm.eval(row)
         got = np.asarray(llm.scores[:len(row)], np.float64)
+        if not (np.isfinite(ref).all() and np.isfinite(got).all()):
+            raise HfGgufError("cannot compare non-finite token scores")
         worst = max(worst, float(np.abs(got - ref).max()) / max(float(np.abs(ref).max()), 1e-9))
         agree += int((got.argmax(-1) == ref.argmax(-1)).sum())
         total += len(row)
