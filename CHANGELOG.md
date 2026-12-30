@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Adding or redoing a canvas block now reports its creation to listeners instead
+  of reporting an empty deletion. Undo and delete still send the removed IDs.
 - The desktop canvas loads on Python 3.12+ when hidden startup files prevent
   setuptools from providing its distutils compatibility module automatically.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
