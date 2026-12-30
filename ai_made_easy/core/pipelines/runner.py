@@ -190,16 +190,26 @@ class PipelineRunner:
 
     def _cached(self, candidates: list[dict]) -> dict | None:
         """Check each candidate's files and run status at the point of reuse."""
+        from ai_made_easy.core.deploy.package import DeployError, _artifacts
+
         for row in candidates:
+            output = row.get("output") or {}
+            model = output.get("model_dir")
             run_id = row.get("run_id")
             if run_id:
                 try:
-                    if self.manager.history.get(run_id).status != "finished":
+                    record = self.manager.history.get(run_id)
+                    if record.status != "finished":
                         continue
-                except KeyError:
+                    # Score-only stages have no model. Evaluate passes its input through.
+                    if model and Path(model) == self.manager.history.path(run_id):
+                        script, files = _artifacts(Path(model), record.framework)
+                        if not script.is_file() or any(
+                            not (f.is_dir() if f.name == "lora" else f.is_file()) for f in files
+                        ):
+                            continue
+                except (KeyError, OSError, TypeError, ValueError, DeployError):
                     continue
-            output = row.get("output") or {}
-            model = output.get("model_dir")
             if model and not Path(model).is_dir():
                 continue
             package = output.get("path")

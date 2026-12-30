@@ -17,6 +17,8 @@
   versions and keep the original strength and search settings.
 - Failed pipelines report the stage ID and reason in the saved record and
   completion event. A deliberate stop still reports a stopped run.
+- Pipeline resume checks the saved training script, weights and preprocessing files
+  before reusing a model. Missing files or unreadable run records trigger a rebuild.
 - CSV and Parquet exports replace the destination only after writing succeeds.
 - Run history skips malformed epoch lines and non-object run records. Epoch
   exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).
