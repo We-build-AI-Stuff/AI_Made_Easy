@@ -111,13 +111,23 @@ class LocalBackend(Backend):
     """This computer: the worker runs as a child process (the 3.1 behaviour)."""
 
     def launch(self, run: TrainingRun, python: str) -> None:
+        command = [python, str(worker_script_path()), str(run.script_path)]
+        if run.framework == "keras":
+            command.append("--keras")
         proc = subprocess.Popen(
-            [python, str(worker_script_path()), str(run.script_path)],
+            command,
             cwd=str(run.workdir), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", bufsize=1)
         run.process = proc
         if run.history is not None:
-            run.history.update(run.run_id, pid=proc.pid)
+            try:
+                run.history.update(run.run_id, pid=proc.pid)
+            except Exception:
+                # No output reader owns this child yet. Stop it before the
+                # manager reports a launch failure and the user can retry.
+                with proc:
+                    self.stop(run)
+                raise
 
         def pump_stderr() -> None:
             assert proc.stderr is not None

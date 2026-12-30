@@ -2,7 +2,7 @@
 """Training worker: run a generated AI Made Easy script and stream
 line-delimited JSON events on stdout.
 
-Usage: python train_worker.py <training_script.py>
+Usage: python train_worker.py <training_script.py> [--keras]
 
 Emitted events (one JSON object per line, flushed immediately):
   {"type": "log",   "line": "..."}
@@ -133,9 +133,35 @@ def _environment() -> dict:
             "packages": packages}
 
 
+def _configure_keras() -> None:
+    """Select the backend in the worker interpreter, which can differ from the app."""
+    from importlib.util import find_spec
+    from pathlib import Path
+
+    if os.environ.get("KERAS_BACKEND"):
+        return
+    home = Path(os.environ.get("KERAS_HOME") or "~/.keras").expanduser()
+    try:
+        config = json.loads((home / "keras.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError):
+        return  # Let Keras handle an unreadable configuration.
+    if not isinstance(config, dict):
+        return
+    backend = config.get("backend", "tensorflow")
+    if backend == "tensorflow" and find_spec("tensorflow") is None and find_spec("torch"):
+        backend = "torch"
+    if isinstance(backend, str) and backend:
+        os.environ["KERAS_BACKEND"] = backend
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[2] == "--keras":
+        sys.argv.pop()
+        _configure_keras()
     if len(sys.argv) != 2:
-        _emit({"type": "error", "traceback": "usage: train_worker.py <script>"}, sys.stdout)
+        _emit({"type": "error", "traceback": "usage: train_worker.py <script> [--keras]"}, sys.stdout)
         _emit({"type": "done", "returncode": 2}, sys.stdout)
         return 2
     script = sys.argv[1]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- If recording a local worker's process ID fails, the app stops that worker
+  before reporting the failure. Retrying no longer runs two copies.
+- Local Keras training and the learning-rate finder use PyTorch when the
+  default TensorFlow backend is missing and PyTorch is installed. Set
+  `KERAS_BACKEND` to select a backend explicitly. Runs record the choice
+  without editing your Keras configuration.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.

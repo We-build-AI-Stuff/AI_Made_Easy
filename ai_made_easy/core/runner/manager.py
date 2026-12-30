@@ -92,6 +92,7 @@ class TrainingRun:
         self.listeners: list[Listener] = []
         self._lock = threading.Lock()
         self.name = workdir.name
+        self.framework = ""
         # where it trains (see core.runner.backends) and what remote backends keep
         self.backend: backends.Backend = backends.LocalBackend()
         self.bundle = None             # the run bundle, for remote backends
@@ -284,17 +285,18 @@ class RunManager:
         record = self.history.get(run_id)
         run = TrainingRun(record.run_id, script, workdir, self.history)
         run.name = record.name
+        run.framework = record.framework
         run.listeners = self._listeners
         run.backend = backend or backends.LocalBackend()
         run.bundle = bundle
         run.graph = graph
         self._prune()
-        self._runs[record.run_id] = run
-        run.state = "running"
         self.history.update(record.run_id, status="running",
                             backend="" if run.backend.kind == "local" else run.backend.spec)
-        self._track(run, graph)
+        run.state = "running"
+        self._runs[record.run_id] = run
         try:
+            self._track(run, graph)
             run.backend.launch(run, self.python or python_executable())
         except Exception as exc:
             run.record({"type": "error", "traceback": str(exc)})
@@ -335,6 +337,7 @@ class RunManager:
         workdir = self.history.path(run_id)
         run = TrainingRun(run_id, workdir / "script.py", workdir, self.history)
         run.name = record.name
+        run.framework = record.framework
         run.listeners = self._listeners
         run.backend = backend
         run.state = "running"

@@ -2,6 +2,7 @@
 for Keras designs."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import runpy
 import subprocess
@@ -236,9 +237,17 @@ def test_a_boosted_model_trains_more_trees(type_id, params, isolated_home, tmp_p
 
 # ------------------------------------------------------------------ learning-rate finder (Keras)
 @pytest.mark.slow
-def test_the_finder_runs_a_keras_design(isolated_home, tmp_path):
+def test_the_finder_runs_a_keras_design(isolated_home, tmp_path, monkeypatch):
     pytest.importorskip("keras")
     from ai_made_easy.core import lr_find
+
+    # Exercise a normal shell without CI's explicit backend selection.
+    fallback = (importlib.util.find_spec("tensorflow") is None and
+                importlib.util.find_spec("torch") is not None)
+    if fallback:
+        monkeypatch.delenv("KERAS_BACKEND", raising=False)
+        monkeypatch.setenv("KERAS_HOME", str(tmp_path))
+        (tmp_path / "keras.json").write_text('{"backend": "tensorflow"}', encoding="utf-8")
 
     mgr = RunManager(RunHistory(tmp_path / "runs"))
     api.set_manager(mgr)
@@ -252,6 +261,8 @@ def test_the_finder_runs_a_keras_design(isolated_home, tmp_path):
         assert all(b > a for a, b in zip(out["lrs"], out["lrs"][1:], strict=False))
         assert out["suggested"] and out["start"] <= out["suggested"] <= out["end"]
         assert mgr.history.get(run_id).framework == "keras"
+        if fallback:
+            assert mgr.history.get(run_id).env["keras_backend"] == "torch"
         assert not list(mgr.history.path(run_id).glob("*.keras"))     # no model saved
         first = out["raw"][:3]
         assert all(v > 0 for v in first)    # per-batch losses recovered from Keras' means
