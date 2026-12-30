@@ -276,3 +276,53 @@ def test_parquet_late_write_failure_keeps_previous_file(tmp_path, monkeypatch):
     assert sizes == [2, 2]
     assert out.read_bytes() == b"previous"
     assert not list(tmp_path.glob(".aime-*"))
+
+
+def test_record_iterator_reads_in_order_and_only_on_demand(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    history = RunHistory(tmp_path)
+    runs = [history.create({}, project="kept", data_fingerprint="") for _ in range(3)]
+    ids = sorted(rec.run_id for rec in runs)
+    reads = []
+    read_text = Path.read_text
+
+    def track(path, **kwargs):
+        if path.name == "run.json":
+            reads.append(path.parent.name)
+        return read_text(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", track)
+    records = history.iter_records(oldest_first=True)
+    assert not reads
+    assert next(records).run_id == ids[0]
+    assert reads == ids[:1]
+    assert [rec.run_id for rec in records] == ids[1:]
+    assert [rec.run_id for rec in history.list()] == ids[::-1]
+
+
+def test_summary_csv_streams_records_and_matches_table(tmp_path, monkeypatch):
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path / "runs")
+    runs = [history.create({"name": "模型,\nβ"}, project="kept", data_fingerprint="")
+            for _ in range(3)]
+    history.create({}, project="ignored", data_fingerprint="")
+    last = max(run.run_id for run in runs)
+    history.update(last, params={"late": ["one", "two"]}, final_metrics={"score": 0.7},
+                   best_metrics={"loss": 0.0}, tags=["demo", "test"])
+    rows = export.run_rows(history, "kept")
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    expected = tmp_path / "table.csv"
+    export._write_table(expected, "csv", rows, columns)
+
+    def no_list(*args, **kwargs):
+        pytest.fail("CSV export should not collect all records or rows")
+
+    monkeypatch.setattr(history, "list", no_list)
+    monkeypatch.setattr(export, "run_rows", no_list)
+    actual = tmp_path / "streamed.csv"
+    report = export_runs(history, actual, project="kept")
+    assert (report["rows"], report["columns"]) == (3, len(columns))
+    assert actual.read_bytes() == expected.read_bytes()
+    export_runs(history, actual, project="kept", epochs=True)

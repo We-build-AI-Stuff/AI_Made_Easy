@@ -6,7 +6,8 @@
   a metric shares the same name. Conflicting metrics gain a `metric.` prefix.
 - Long Parquet epoch exports use batches of 4,096 rows and preserve columns
   that first appear later in training.
-- Epoch CSV exports use a bounded buffer for long histories and keep metrics first seen in later epochs.
+- CSV exports buffer both run summaries and epochs, keeping late columns.
+  CSV and Parquet exports load saved graphs one run at a time.
 
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.

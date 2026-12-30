@@ -167,8 +167,12 @@ class RunHistory:
 
     def list(self, *, project: str | None = None, parent: str | None = None,
              kind: str | None = None) -> list[RunRecord]:
-        records = []
-        for file in sorted(self.root.glob("*/run.json"), reverse=True):
+        return list(self.iter_records(project=project, parent=parent, kind=kind))
+
+    def iter_records(self, *, project: str | None = None, parent: str | None = None,
+                     kind: str | None = None, oldest_first: bool = False) -> Iterator[RunRecord]:
+        """Sort paths first, then load each graph snapshot only when needed."""
+        for file in sorted(self.root.glob("*/run.json"), reverse=not oldest_first):
             try:
                 rec = RunRecord.from_dict(json.loads(file.read_text(encoding="utf-8")))
             except (OSError, ValueError, TypeError):
@@ -179,8 +183,7 @@ class RunHistory:
                 continue
             if kind is not None and rec.kind != kind:
                 continue
-            records.append(rec)
-        return records
+            yield rec
 
     def epochs(self, run_id: str) -> list[dict]:
         return list(self.iter_epochs(run_id))
