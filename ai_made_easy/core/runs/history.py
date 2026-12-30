@@ -158,12 +158,21 @@ class RunHistory:
             return False
 
     # -------------------------------------------------------------- read
+    @staticmethod
+    def _read_record(file: Path) -> RunRecord:
+        record = RunRecord.from_dict(json.loads(file.read_text(encoding="utf-8")))
+        # An update saves by record ID, and epoch lookup uses the same ID.
+        # A copied or damaged record must never redirect either to another run.
+        if record.run_id != file.parent.name:
+            raise KeyError(f"run ID does not match folder {file.parent.name!r}")
+        return record
+
     def get(self, run_id: str) -> RunRecord:
         file = self.path(run_id) / "run.json"
         if not file.exists():
             raise KeyError(f"unknown run {run_id!r}")
         with self._lock:
-            return RunRecord.from_dict(json.loads(file.read_text(encoding="utf-8")))
+            return self._read_record(file)
 
     def list(self, *, project: str | None = None, parent: str | None = None,
              kind: str | None = None) -> list[RunRecord]:
@@ -174,8 +183,8 @@ class RunHistory:
         """Sort paths first, then load each graph snapshot only when needed."""
         for file in sorted(self.root.glob("*/run.json"), reverse=not oldest_first):
             try:
-                rec = RunRecord.from_dict(json.loads(file.read_text(encoding="utf-8")))
-            except (OSError, ValueError, TypeError):
+                rec = self._read_record(file)
+            except (OSError, ValueError, TypeError, KeyError):
                 continue
             if project is not None and rec.project != project:
                 continue
@@ -223,9 +232,9 @@ class RunHistory:
 
     def append_epoch(self, run_id: str, event: dict) -> None:
         with self._lock:
+            record = self.get(run_id)
             with open(self.path(run_id) / "epochs.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event) + "\n")
-            record = self.get(run_id)
             record.epochs_done += 1
             for key, value in (event.get("metrics") or {}).items():
                 if not isinstance(value, (int, float)) or key == "lr":
@@ -269,11 +278,11 @@ class RunHistory:
     def keep_epochs(self, run_id: str, last: int) -> None:
         """Keep the epochs up to ``last`` (a resumed run continues after it): later ones
         are forgotten, and the epoch count and best metrics recomputed."""
-        kept = [e for e in self.epochs(run_id) if int(e.get("epoch") or 0) <= last]
         with self._lock:
+            record = self.get(run_id)
+            kept = [e for e in self.iter_epochs(run_id) if int(e.get("epoch") or 0) <= last]
             file = self.path(run_id) / "epochs.jsonl"
             file.write_text("".join(json.dumps(e) + "\n" for e in kept), encoding="utf-8")
-            record = self.get(run_id)
             record.epochs_done, record.best_metrics = len(kept), {}
             for event in kept:
                 for key, value in (event.get("metrics") or {}).items():
@@ -287,8 +296,8 @@ class RunHistory:
     def reset_epochs(self, run_id: str) -> None:
         """Forget recorded epochs (before replaying a remote run's events again)."""
         with self._lock:
-            (self.path(run_id) / "epochs.jsonl").unlink(missing_ok=True)
             record = self.get(run_id)
+            (self.path(run_id) / "epochs.jsonl").unlink(missing_ok=True)
             record.epochs_done = 0
             record.best_metrics = {}
             self.save(record)

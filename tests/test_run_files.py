@@ -326,3 +326,35 @@ def test_summary_csv_streams_records_and_matches_table(tmp_path, monkeypatch):
     assert (report["rows"], report["columns"]) == (3, len(columns))
     assert actual.read_bytes() == expected.read_bytes()
     export_runs(history, actual, project="kept", epochs=True)
+
+
+def test_copied_run_record_cannot_redirect_project_history(tmp_path):
+    import json
+
+    history = RunHistory(tmp_path / "runs")
+    source = history.create({"name": "source"}, project="one", data_fingerprint="")
+    history.append_epoch(source.run_id, {"epoch": 1, "metrics": {"loss": 0.5}})
+    copy = history.path("copied")
+    copy.mkdir()
+    data = source.to_dict()
+    data.update(project="two", name="copy", status="running", pid=None)
+    (copy / "run.json").write_text(json.dumps(data), encoding="utf-8")
+
+    out = tmp_path / "epochs.csv"
+    assert export_runs(history, out, project="two", epochs=True)["rows"] == 0
+    assert export_runs(history, out, project="one", epochs=True)["rows"] == 1
+    assert history.list(project="two") == []
+    with pytest.raises(KeyError, match="copied"):
+        history.update("copied", note="do not overwrite the source")
+    with pytest.raises(KeyError, match="copied"):
+        history.append_epoch("copied", {"epoch": 1})
+    with pytest.raises(KeyError, match="copied"):
+        history.keep_epochs("copied", 0)
+    assert not (copy / "epochs.jsonl").exists()
+    log = copy / "epochs.jsonl"
+    log.write_bytes(b'{"epoch":1}\n')
+    with pytest.raises(KeyError, match="copied"):
+        history.reset_epochs("copied")
+    assert log.read_bytes() == b'{"epoch":1}\n'
+    assert history.get(source.run_id).note == ""
+    assert (copy / "run.json").read_text(encoding="utf-8") == json.dumps(data)

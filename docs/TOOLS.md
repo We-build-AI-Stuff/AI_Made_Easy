@@ -131,6 +131,10 @@ so `epoch` and `metric.epoch` metrics appear as `metric.epoch` and
 `metric.metric.epoch`. This rule applies across rows and projects. Other names
 such as `loss` and `metric.loss` stay unchanged.
 
+Keep each run folder named after its `run_id`. History skips a mismatched
+record so a copied folder cannot read another run's epochs or redirect updates.
+The files stay on disk for recovery.
+
 Exports sort run paths first and load each saved graph on demand. Both summary
 and epoch CSV exports read each record once. Columns that appear later have
 blank cells for earlier rows. The CSV exporter buffers up to
