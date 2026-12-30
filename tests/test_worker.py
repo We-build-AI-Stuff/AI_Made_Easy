@@ -83,3 +83,38 @@ def test_worker_reports_crashes_as_error_events(tmp_path: Path):
     errors = [e for e in events if e["type"] == "error"]
     assert errors and "RuntimeError: boom" in errors[0]["traceback"]
     assert events[-1]["type"] == "done" and events[-1]["returncode"] == 1
+
+
+def test_keras_backend_selection(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+
+    from ai_made_easy.worker.train_worker import _configure_keras
+
+    monkeypatch.setenv("KERAS_HOME", str(tmp_path))
+    monkeypatch.delenv("KERAS_BACKEND", raising=False)
+    installed = {"torch"}
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: name if name in installed else None)
+    _configure_keras()
+    assert os.environ["KERAS_BACKEND"] == "torch"
+
+    config = tmp_path / "keras.json"
+    config.write_text('{"backend": "jax"}', encoding="utf-8")
+    monkeypatch.delenv("KERAS_BACKEND")
+    _configure_keras()
+    assert os.environ["KERAS_BACKEND"] == "jax"
+    monkeypatch.setenv("KERAS_BACKEND", "tensorflow")
+    _configure_keras()
+    assert os.environ["KERAS_BACKEND"] == "tensorflow"
+
+    monkeypatch.delenv("KERAS_BACKEND")
+    config.write_text('{"backend": "tensorflow"}', encoding="utf-8")
+    installed.add("tensorflow")
+    _configure_keras()
+    assert os.environ["KERAS_BACKEND"] == "tensorflow"
+
+    monkeypatch.delenv("KERAS_BACKEND")
+    config.write_text("{", encoding="utf-8")
+    _configure_keras()
+    assert "KERAS_BACKEND" not in os.environ
+    assert config.read_text(encoding="utf-8") == "{"

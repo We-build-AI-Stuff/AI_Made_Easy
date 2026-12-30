@@ -111,8 +111,11 @@ class LocalBackend(Backend):
     """This computer: the worker runs as a child process (the 3.1 behaviour)."""
 
     def launch(self, run: TrainingRun, python: str) -> None:
+        command = [python, str(worker_script_path()), str(run.script_path)]
+        if run.framework == "keras":
+            command.append("--keras")
         proc = subprocess.Popen(
-            [python, str(worker_script_path()), str(run.script_path)],
+            command,
             cwd=str(run.workdir), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", bufsize=1)
         run.process = proc
