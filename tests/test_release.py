@@ -82,3 +82,41 @@ def test_families_doc_quotes_the_rules():
     assert "Distill: the student outputs … but the teacher …" in pipeline
     text = (ROOT / "docs/FAMILIES.md").read_text(encoding="utf-8")
     assert "## Graphical model" in text and "Ensemble: every member must do the same task" in text
+
+
+def test_wheel_check_rejects_missing_or_stale_assets(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from check_wheel import check
+
+    asset = "ai_made_easy/server/static/index.html"
+    path = tmp_path / asset
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"current")
+    (tmp_path / "LICENSE").write_bytes(b"license text")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: asset.encode() + b"\0")
+    wheel = tmp_path / "sample.whl"
+
+    def build(content, expression="MIT"):
+        with ZipFile(wheel, "w") as package:
+            package.writestr("sample.dist-info/METADATA", f"License-Expression: {expression}\n")
+            package.writestr("sample.dist-info/licenses/LICENSE", b"license text")
+            if content is not None:
+                package.writestr(asset, content)
+
+    build(b"current")
+    assert check(wheel, tmp_path) == 1
+    build(None)
+    with pytest.raises(ValueError, match="missing from wheel"):
+        check(wheel, tmp_path)
+    build(b"stale")
+    with pytest.raises(ValueError, match="wheel differs"):
+        check(wheel, tmp_path)
+    build(b"current", expression="")
+    with pytest.raises(ValueError, match="license expression"):
+        check(wheel, tmp_path)
+    build(b"current")
+    (tmp_path / "LICENSE").write_bytes(b"updated")
+    with pytest.raises(ValueError, match="wheel license differs"):
+        check(wheel, tmp_path)
