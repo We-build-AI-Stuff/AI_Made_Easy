@@ -265,12 +265,15 @@ def test_pipeline_failure_reports_stage_and_reason(tmp_path, monkeypatch):
     assert events[-1]["message"] == record.message
 
 
-@pytest.mark.parametrize("missing", ["model_dir", "metadata.json", "model/model_def.py", "model.onnx"])
+@pytest.mark.parametrize("missing", [
+    "model_dir", "student_best.pt", "student_train_pytorch.py", "inference_state.pkl",
+    "broken_record", "metadata.json", "model/model_def.py", "model.onnx",
+])
 def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing):
     data = pipeline([stage("t", "pipeline.train", design="embedded:student"),
                      stage("x", "pipeline.export", formats="onnx")], [("t", "x")])
     mgr, store, first = _runner(tmp_path, data)
-    model = tmp_path / "trained"
+    model = mgr.history.path("student")
     model.mkdir()
     calls = []
 
@@ -278,7 +281,12 @@ def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing
         calls.append(stage.id)
         if stage.id == "t":
             model.mkdir(exist_ok=True)
-            return {"output": {"model_dir": str(model)}}
+            (model / "run.json").write_text(json.dumps({
+                "run_id": "student", "name": "student", "status": "finished", "framework": "pytorch",
+            }), encoding="utf-8")
+            for name in ("student_best.pt", "student_train_pytorch.py", "inference_state.pkl"):
+                (model / name).touch()
+            return {"run_id": "student", "output": {"model_dir": str(model)}}
         folder = store.workspace(self.pipeline_id, stage.id)
         (folder / "model").mkdir(parents=True)
         (folder / "model/model_def.py").touch()
@@ -305,7 +313,11 @@ def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing
     assert len(scans) == 1
     folder = Path(record.stages["x"]["output"]["path"])
     if missing == "model_dir":
-        model.rmdir()
+        model.rename(tmp_path / "moved")
+    elif missing == "broken_record":
+        (model / "run.json").write_text("{", encoding="utf-8")
+    elif (model / missing).is_file():
+        (model / missing).unlink()
     else:
         (folder / missing).unlink()
     keep = folder / "notes.txt"
@@ -313,9 +325,30 @@ def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing
     calls.clear()
     again = resume(mgr, store, cached.pipeline_id).wait(30)
     assert again.state == "finished", again.message
-    assert calls == (["t", "x"] if missing == "model_dir" else ["x"])
+    package_only = missing in ("metadata.json", "model/model_def.py", "model.onnx")
+    assert calls == (["x"] if package_only else ["t", "x"])
     assert Path(again.stages["x"]["output"]["exports"]["onnx"]).is_file()
     assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_cache_checks_framework_files_only_for_model_runs(tmp_path):
+    mgr, _, runner = _runner(tmp_path, sample(DISTILL))
+    model = mgr.history.path("classic")
+    model.mkdir()
+    (model / "run.json").write_text(json.dumps({
+        "run_id": "classic", "name": "classic", "status": "finished", "framework": "sklearn",
+    }), encoding="utf-8")
+    scores = {"run_id": "classic", "output": {}}
+    assert runner._cached([scores]) is scores
+    candidate = {"run_id": "classic", "output": {"model_dir": str(model)}}
+    (model / "classic_train_sklearn.py").touch()
+    (model / "inference.json").touch()
+    weights = model / "classic_model.joblib"
+    weights.mkdir()
+    assert runner._cached([candidate]) is None
+    weights.rmdir()
+    weights.touch()
+    assert runner._cached([candidate]) is candidate
 
 
 @pytest.mark.parametrize("code", [3221225501, -1073741795])
