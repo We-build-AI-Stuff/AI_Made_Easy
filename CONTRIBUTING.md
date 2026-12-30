@@ -11,6 +11,12 @@ python scripts/verify_codegen.py --coverage
 cd web && npm run build && npx playwright test
 ```
 
+`python scripts/verify_codegen.py --coverage` lists blocks with runnable cases.
+To execute generated models and compare their output shapes, run
+`python scripts/verify_codegen.py --keras` with PyTorch and Keras installed.
+The verifier reports projected LSTMs and the unavailable Keras ResNet18
+backbone as skips. An unexpected Keras generation error fails the check.
+
 `pytest` runs on four workers (`-n0` for one process, to debug) and leaves out the
 slow tests listed in `tests/slow_tests.txt`: real training runs, subprocesses and
 sweeps, about three minutes in all. `AIME_TESTS=all pytest` (or `--run-slow`) runs the

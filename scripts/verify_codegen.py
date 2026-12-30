@@ -216,7 +216,7 @@ def print_coverage(report: dict) -> None:
             totals[c] += len(row.get(c, []))
     print(f"{'total':<12}" + "".join(f"{totals[c]:>13}" for c in columns))
     layers = totals["run"] + totals["needs_extra"] + totals["download"] + totals["no_case"]
-    print(f"layer blocks run by the harness here: {totals['run']}/{layers}")
+    print(f"layer blocks with runnable cases here: {totals['run']}/{layers}")
     for family in sorted(report):
         for type_id in report[family].get("no_case", []):
             print(f"  no case: {type_id}")
@@ -273,6 +273,19 @@ def run_keras(graph: Graph) -> tuple[int, ...]:
     return got, tuple(keras_output_shape(graph))
 
 
+def known_keras_gap(type_id: str, params: dict, exc: Exception) -> bool:
+    """Only the documented gaps in this harness may skip a Keras comparison."""
+    from ai_made_easy.core.codegen import CodegenError
+
+    if not isinstance(exc, CodegenError) or "no Keras equivalent" not in str(exc):
+        return False
+    if type_id == "core.lstm" and params.get("proj_size"):
+        return "LSTM with a projection (proj_size)" in str(exc)
+    if type_id == "core.pretrained_backbone" and params.get("architecture", "resnet18") == "resnet18":
+        return "resnet18 is not in keras.applications" in str(exc)
+    return False
+
+
 def main() -> int:
     verbose = "-v" in sys.argv
     do_keras = "--keras" in sys.argv
@@ -281,6 +294,7 @@ def main() -> int:
         print_coverage(report)
         return 1 if any(r.get("no_case") for r in report.values()) else 0
     fails = 0
+    skipped = 0
     total = 0
     for type_id, shape, params, g in block_cases(VARIANTS):
         total += 1
@@ -303,16 +317,18 @@ def main() -> int:
                 ok = got_k == want_k
                 msg = "" if ok else f"shape {got_k} != expected {want_k}"
             except Exception as exc:  # noqa: BLE001
+                if known_keras_gap(type_id, params, exc):
+                    skipped += 1
+                    print(f"SKIP keras  {type_id} {params} {exc}")
+                    continue
                 ok, msg = False, f"{type(exc).__name__}: {str(exc)[:160]}"
-            if not ok and "no Keras equivalent" in msg:
-                ok = True  # a configuration Keras cannot express, reported cleanly
             line = f"keras  {type_id:32} in={shape} {params or ''} {msg}"
             if not ok:
                 fails += 1
                 print("FAIL", line)
             elif verbose:
                 print("ok  ", line)
-    print(f"{total} block cases, {fails} failure(s)")
+    print(f"{total} block cases, {fails} failure(s), {skipped} unsupported Keras variant(s)")
     return 1 if fails else 0
 
 
