@@ -183,7 +183,8 @@ class RunHistory:
         """Sort paths first, then load each graph snapshot only when needed."""
         for file in sorted(self.root.glob("*/run.json"), reverse=not oldest_first):
             try:
-                rec = self._read_record(file)
+                with self._lock:
+                    rec = self._read_record(file)
             except (OSError, ValueError, TypeError, KeyError):
                 continue
             if project is not None and rec.project != project:
@@ -216,9 +217,25 @@ class RunHistory:
     def save(self, record: RunRecord) -> None:
         with self._lock:
             file = self.path(record.run_id) / "run.json"
-            tmp = file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(asdict(record), indent=1, default=str), encoding="utf-8")
-            tmp.replace(file)
+            tmp = file.with_name(f".run-{uuid.uuid4().hex}.tmp")
+            try:
+                tmp.write_text(json.dumps(asdict(record), indent=1, default=str), encoding="utf-8")
+                # A Windows reader can briefly deny replacement. Retry the staged
+                # file only, never replay an epoch append or remove the old record.
+                for attempt in range(6):
+                    try:
+                        tmp.replace(file)
+                        return
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                            raise
+                        time.sleep(0.01 * 2**attempt)
+            except OSError:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass  # Keep the original write error if the temporary file is locked.
+                raise
 
     def update(self, run_id: str, **fields: Any) -> RunRecord:
         with self._lock:
@@ -254,9 +271,6 @@ class RunHistory:
             record.finished_at = time.time()
             if error:
                 record.error = error[-4000:]
-            if status == "finished":   # nothing left to resume (core.resume)
-                for name in RESUME_FILES:
-                    (self.path(run_id) / name).unlink(missing_ok=True)
             metrics_file = self.path(run_id) / "metrics.json"
             if metrics_file.exists():
                 try:
@@ -266,6 +280,12 @@ class RunHistory:
                 except ValueError:
                     pass
             self.save(record)
+            if status == "finished":
+                for name in RESUME_FILES:
+                    try:
+                        (self.path(run_id) / name).unlink(missing_ok=True)
+                    except OSError:
+                        pass  # A locked checkpoint does not invalidate a saved result.
             return record
 
     def delete(self, run_id: str) -> None:

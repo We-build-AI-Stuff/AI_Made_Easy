@@ -6,6 +6,9 @@
   a metric shares the same name. Conflicting metrics gain a `metric.` prefix.
 - Long Parquet epoch exports use batches of 4,096 rows and preserve columns
   that first appear later in training.
+- Run history retries brief Windows file locks. A persistent write failure
+  reports a failed run instead of leaving a sweep waiting indefinitely.
+  Resume files remain available if the final summary cannot be saved.
 - History skips records whose run ID disagrees with their folder, preventing
   cross-project epoch exports and updates to the wrong run.
 - CSV exports buffer both run summaries and epochs, keeping late columns.
