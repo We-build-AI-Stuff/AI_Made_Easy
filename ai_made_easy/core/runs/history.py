@@ -364,20 +364,29 @@ class RunHistory:
                 staged_summary.write_text(json.dumps(asdict(record), indent=1, default=str),
                                           encoding="utf-8")
                 # Back up the small record instead of duplicating the full log.
-                original = Path(scratch) / "original.json"
-                shutil.copyfile(summary, original)
-                _replace_export(staged_summary, summary)
+                # Reserve the recovery path before touching either live file. A full
+                # disk can prevent creating a directory or moving a backup later.
+                backup = Path(tempfile.mkdtemp(dir=folder, prefix=".recovery-"))
+                original = backup / "run.json"
+                keep_backup = False
                 try:
-                    _replace_export(staged_log, log)
-                except OSError:
+                    shutil.copyfile(summary, original)
+                    _replace_export(staged_summary, summary)
+                    keep_backup = True
                     try:
-                        _replace_export(original, summary)
-                    except OSError as exc:
-                        recovery = Path(tempfile.mkdtemp(dir=folder, prefix=".recovery-")) / "run.json"
-                        original.replace(recovery)
-                        raise OSError(f"Could not restore {summary}. Previous record saved at "
-                                      f"{recovery}") from exc
-                    raise
+                        _replace_export(staged_log, log)
+                    except OSError:
+                        try:
+                            _replace_export(original, summary)
+                        except OSError as exc:
+                            raise OSError(f"Could not restore {summary}. Previous record saved at "
+                                          f"{original}") from exc
+                        keep_backup = False
+                        raise
+                    keep_backup = False
+                finally:
+                    if not keep_backup:
+                        remove_tree(backup)
 
     def reset_epochs(self, run_id: str) -> None:
         """Forget recorded epochs (before replaying a remote run's events again)."""

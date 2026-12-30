@@ -7,7 +7,8 @@
 - Long Parquet epoch exports use batches of 4,096 rows and preserve columns
   that first appear later in training.
 - Resuming a run now processes one epoch at a time and stages both history
-  files before replacement to protect against interrupted writes.
+  files before replacement to protect against interrupted writes. If rollback
+  fails, the previous run record stays in a recovery folder even on a full disk.
 - Invalid epoch numbers no longer prevent resume or distort the best metrics.
   History and exports keep valid epochs on both sides of a damaged entry.
 - Run history retries brief Windows file locks. A persistent write failure

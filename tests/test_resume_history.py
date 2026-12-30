@@ -1,4 +1,5 @@
 """Resume must not destroy a saved history when the disk fills up."""
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -71,10 +72,30 @@ def test_resume_replays_metrics_in_one_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(history, "iter_epochs", events)
     history.keep_epochs(run.run_id, 2)
     assert calls == [run.run_id]
+    assert not list(folder.glob(".recovery-*"))
     record = history.get(run.run_id)
     assert record.epochs_done == 2
     assert record.best_metrics == {"score": 0.5, "loss": 0.7}
     assert [row["epoch"] for row in original(run.run_id)] == [1, 2]
+
+
+def test_resume_needs_space_for_backup_before_replacing_files(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.append_epoch(run.run_id, {"epoch": 1})
+    folder = history.path(run.run_id)
+    original = {file.name: file.read_bytes() for file in folder.iterdir()}
+    mkdir = tempfile.mkdtemp
+
+    def no_space(*args, **kwargs):
+        if kwargs.get("prefix") == ".recovery-":
+            raise OSError("disk full")
+        return mkdir(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", no_space)
+    with pytest.raises(OSError, match="disk full"):
+        history.keep_epochs(run.run_id, 0)
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == original
 
 
 def test_resume_keeps_a_recovery_copy_when_rollback_fails(tmp_path, monkeypatch):
@@ -88,10 +109,15 @@ def test_resume_keeps_a_recovery_copy_when_rollback_fails(tmp_path, monkeypatch)
     log = (folder / "epochs.jsonl").read_bytes()
     replace = export._replace_export
 
+    def no_space(*args, **kwargs):
+        raise OSError("disk full")
+
     def fail(staged, target):
-        if staged.name != "run.json":
+        if target.name == "epochs.jsonl" or target.read_bytes() != summary:
             raise PermissionError("destination busy")
         replace(staged, target)
+        # No directory entries can be allocated once the summary changes.
+        monkeypatch.setattr(tempfile, "mkdtemp", no_space)
 
     monkeypatch.setattr(export, "_replace_export", fail)
     with pytest.raises(OSError, match="Previous record saved at") as error:
