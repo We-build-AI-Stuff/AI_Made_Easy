@@ -81,15 +81,19 @@ def _keras_adaptive(rank: int, kind: str):
         if out == 1:
             cls = "GlobalMaxPooling" if kind == "max" else "GlobalAveragePooling"
             return f"layers.{cls}{rank}D(keepdims=True)({c['i0']})"
-        if any(d % out for d in spatial):
-            raise KerasUnsupported(f"input size {spatial} is not divisible by "
-                                   f"output_size {out}")
-        if len(set(spatial)) != 1:
-            pool = "(" + ", ".join(str(d // out) for d in spatial) + ")"
+        # Adaptive bin i spans floor(i*d/out) to ceil((i+1)*d/out).
+        # For d = k*out + 1 the bins overlap by one with constant stride k.
+        if any(d < out or d % out > 1 for d in spatial):
+            raise KerasUnsupported(f"input size {spatial} needs nonuniform or expanding "
+                                   f"adaptive pooling for output_size {out}")
+        if len(set(spatial)) == 1:
+            strides = spatial[0] // out
+            pool = (spatial[0] + out - 1) // out
         else:
-            pool = str(spatial[0] // out)
+            strides = tuple(d // out for d in spatial)
+            pool = tuple((d + out - 1) // out for d in spatial)
         cls = "MaxPooling" if kind == "max" else "AveragePooling"
-        return f"layers.{cls}{rank}D(pool_size={pool}, strides={pool})({c['i0']})"
+        return f"layers.{cls}{rank}D(pool_size={pool}, strides={strides})({c['i0']})"
 
     return fn
 

@@ -407,6 +407,14 @@ the project JSON for every API call, and validates with a debounce.
   `[C, D, H, W]` — exactly PyTorch's conventions.
 - The Keras emitter tracks a layout per tensor (channels-last for convolutional
   tensors, IR order for sequences) and inserts the minimal `Permute` layers.
+  Linear 1D and trilinear 3D resizing use reshapes and bilinear 2D upsampling.
+  The 3D path resizes depth and height together, then width independently.
+  These built-in layers can be loaded from a `.keras` file without custom objects.
+- Adaptive pooling uses fixed Keras windows when each input axis has size
+  `k × output_size` or `k × output_size + 1` for a positive integer `k`.
+  The latter uses stride `k` and width `k + 1`. For example, pooling 16 values
+  into three bins uses indices 0–5, 5–10 and 10–15. Uneven windows and
+  expansion still require PyTorch.
 - Blocks declare `shape_fn`, optional `param_fn` (parameter counts) and
   `checks_fn` (cross-parameter rules); configuration blocks carry `meta`
   describing modality, stage and task.

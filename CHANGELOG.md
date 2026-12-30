@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keras exports now support linear 1D and trilinear 3D upsampling. Adaptive
+  average and max pooling can also use evenly spaced overlapping windows,
+  including a 16 × 16 input pooled down to 3 × 3.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.
