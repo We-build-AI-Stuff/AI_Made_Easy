@@ -9,6 +9,13 @@ against the trained model** before it lands in the serving package:
 | Keras | ONNX, TensorFlow SavedModel, LiteRT (`.tflite`), LiteRT int8 |
 | scikit-learn | ONNX |
 
+When you repeat an ONNX export into an existing directory, each attempt writes
+a temporary file on the same disk. The exporter replaces the previous file only
+after conversion and the available checks succeed. Allow space for both copies.
+Float and INT8 files are updated independently. If quantization fails, check the
+report before using an older INT8 file with a newly exported float model.
+Exports that produce separate weights files cannot use this single-file operation.
+
 Pick formats when you build a package: **Deploy** on the Experiments page (desktop and
 web), the pipeline **Export** stage, or the command line:
 

@@ -32,6 +32,7 @@ import tempfile
 import time
 import traceback
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -437,17 +438,7 @@ class Exporter:
         errors: list[str] = []
         for build in builds:
             try:
-                path, runner, extra = build()
-                entry = {"ok": True, "file": str(path), "bytes": size(path),
-                         "note": extra or ""}
-                if runner is not None:
-                    check = self._check(fmt, runner)
-                    entry["metrics"] = check.metrics
-                    if not check.ok:
-                        raise RuntimeError(check.note)
-                    entry["note"] = "; ".join(x for x in (check.note, extra) if x)
-                elif not entry["note"]:
-                    entry["note"] = "not checked here (no runtime for this format)"
+                path, entry = self._attempt(fmt, build)
             except Skipped as exc:
                 self.report[fmt] = {"ok": False, "error": str(exc)}
                 self.log(f"{fmt}: skipped: {exc}")
@@ -470,6 +461,31 @@ class Exporter:
             return
         self.report[fmt] = {"ok": False, "error": errors[0]}
         self.log(f"{fmt}: failed: {errors[0]}")
+
+    def _attempt(self, fmt: str, build: Callable) -> tuple[Path, dict]:
+        # Keep self.out stable. INT8 can request a nested float export and needs
+        # the published float file as its input, even while INT8 is staged.
+        scratch = (tempfile.TemporaryDirectory(dir=self.out, prefix=".onnx-")
+                   if fmt in ("onnx", "onnx_int8") else contextlib.nullcontext())
+        with scratch as folder:
+            path, runner, extra = build(output_dir=Path(folder)) if folder else build()
+            entry = {"ok": True, "bytes": size(path), "note": extra or ""}
+            if folder and not entry["bytes"]:
+                raise RuntimeError("the converter wrote an empty ONNX file")
+            if runner is not None:
+                check = self._check(fmt, runner)
+                entry["metrics"] = check.metrics
+                if not check.ok:
+                    raise RuntimeError(check.note)
+                entry["note"] = "; ".join(x for x in (check.note, extra) if x)
+            elif not entry["note"]:
+                entry["note"] = "not checked here (no runtime for this format)"
+            if folder:
+                if any(item != path for item in Path(folder).iterdir()):
+                    raise RuntimeError("cannot replace a single ONNX file with a multi-file model")
+                path = path.replace(self.out / path.name)
+            entry["file"] = str(path)
+            return path, entry
 
     def stochastic(self) -> bool:
         """True when the model samples at inference (MC dropout, Bayesian layers)."""
@@ -503,10 +519,10 @@ class Exporter:
 
     # ------------------------------------------------------------ PyTorch
     def _torch_table(self) -> dict:
-        onnx = [lambda: self.torch_onnx(2, False), lambda: self.torch_onnx(2, True)]
+        onnx = [partial(self.torch_onnx, 2, False), partial(self.torch_onnx, 2, True)]
         script = [lambda: self.torchscript(2)]
         if self.kind == "tensor":   # models that fix the batch size while tracing
-            onnx.append(lambda: self.torch_onnx(1, False))
+            onnx.append(partial(self.torch_onnx, 1, False))
             script.append(lambda: self.torchscript(1))
         return {"onnx": onnx, "onnx_int8": self.torch_onnx_int8, "torchscript": script,
                 "coreml": self.coreml,
@@ -544,10 +560,11 @@ class Exporter:
         names = [i.name for i in session.get_inputs()]
         return lambda case: session.run(None, dict(zip(names, case, strict=True)))[0]
 
-    def torch_onnx(self, batch: int = 2, dynamo: bool = False) -> tuple:
+    def torch_onnx(self, batch: int = 2, dynamo: bool = False, *,
+                   output_dir: Path | None = None) -> tuple:
         import torch
 
-        path = self.out / "model.onnx"
+        path = (output_dir or self.out) / "model.onnx"
         names, axes, opset = self._onnx_layout(batch)
         example = self.samples.example(batch)
         kwargs = {"dynamo": dynamo, "opset_version": opset, "input_names": names,
@@ -567,7 +584,7 @@ class Exporter:
             notes.append("batch size 1 (the model fixes its batch size)")
         return path, runner, "; ".join(notes)
 
-    def torch_onnx_int8(self) -> tuple:
+    def torch_onnx_int8(self, *, output_dir: Path | None = None) -> tuple:
         """Dynamic int8 quantization of the float ONNX file (int8 weights; activations
         are quantized on the fly, so no calibration is needed)."""
         source = self.out / "model.onnx"
@@ -582,7 +599,7 @@ class Exporter:
         model = onnx.load(str(source))
         del model.graph.value_info[:]   # stale shape notes from the exporter confuse it
         _unshare_initializers(model)
-        path = self.out / "model.int8.onnx"
+        path = (output_dir or self.out) / "model.int8.onnx"
         with tempfile.TemporaryDirectory(dir=self.out, prefix=".int8-") as scratch:
             clean = Path(scratch) / "float.onnx"
             onnx.save(model, str(clean))
@@ -824,8 +841,8 @@ class Exporter:
         return {"onnx": self.keras_onnx, "saved_model": self.saved_model,
                 "litert": lambda: self.litert(False), "litert_int8": lambda: self.litert(True)}
 
-    def keras_onnx(self) -> tuple:
-        path = self.out / "model.onnx"
+    def keras_onnx(self, *, output_dir: Path | None = None) -> tuple:
+        path = (output_dir or self.out) / "model.onnx"
         self.model.export(str(path), format="onnx", verbose=False)
         runner = self._ort(path)
         return path, runner, "" if runner else "install onnxruntime to check its outputs"
@@ -873,10 +890,10 @@ class Exporter:
     def _sklearn_table(self) -> dict:
         return {"onnx": self.sklearn_onnx}
 
-    def sklearn_onnx(self) -> tuple:
+    def sklearn_onnx(self, *, output_dir: Path | None = None) -> tuple:
         from skl2onnx import to_onnx
 
-        path = self.out / "model.onnx"
+        path = (output_dir or self.out) / "model.onnx"
         n_features = self.model.n_features_in_
         onx = to_onnx(self.model, np.zeros((1, n_features), dtype=np.float32))
         path.write_bytes(onx.SerializeToString())

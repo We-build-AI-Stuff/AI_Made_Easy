@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Failed ONNX and ONNX INT8 export attempts keep the previous file intact.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF adds GPT and RWKV-7 exports, supported Hugging Face LoRA runs and Q8_0/Q4_0.

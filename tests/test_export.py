@@ -426,3 +426,84 @@ def test_int8_scratch_preserves_neighboring_files(tmp_path, monkeypatch, failure
         expected.add(path)
     assert set(tmp_path.iterdir()) == expected
     assert neighbor.read_bytes() == b"keep me"
+
+
+@pytest.mark.parametrize("failure", ["write", "mismatch", "sidecar", None])
+def test_onnx_retries_protect_previous_model(tmp_path, monkeypatch, failure):
+    previous = tmp_path / "model.onnx"
+    previous.write_bytes(b"working")
+    exporter = ex.Exporter(None, "pytorch", ex.Samples("tensor", [], []), tmp_path)
+    attempts = []
+
+    def convert(batch, dynamo, *, output_dir=None):
+        assert previous.read_bytes() == b"working"
+        attempts.append((batch, dynamo))
+        path = (output_dir or tmp_path) / previous.name
+        path.write_bytes(b"candidate")
+        if failure == "write" or batch != 1:
+            raise OSError("interrupted")
+        if failure == "sidecar":
+            path.with_suffix(".data").write_bytes(b"weights")
+        return path, lambda case: None, "fixed batch"
+
+    def check(fmt, runner):
+        assert previous.read_bytes() == b"working"
+        return ex.Check({}, failure != "mismatch", "checked")
+
+    monkeypatch.setattr(exporter, "torch_onnx", convert)
+    monkeypatch.setattr(exporter, "_check", check)
+    result = exporter.run(["onnx"])["onnx"]
+    assert attempts == [(2, False), (2, True), (1, False)]
+    assert result["ok"] is (failure is None)
+    assert list(tmp_path.iterdir()) == [previous]
+    assert previous.read_bytes() == (b"working" if failure else b"candidate")
+    if not failure:
+        assert result["file"] == str(previous)
+        assert result["bytes"] == len(b"candidate")
+
+
+def test_failed_int8_check_preserves_model_after_nested_float_export(tmp_path, monkeypatch):
+    target = tmp_path / "model.int8.onnx"
+    target.write_bytes(b"previous")
+    exporter = ex.Exporter(None, "pytorch", ex.Samples("tensor", [], []), tmp_path)
+
+    def convert(batch, dynamo, *, output_dir):
+        path = output_dir / "model.onnx"
+        path.write_bytes(b"float")
+        return path, None, ""
+
+    def quantize(src, dst, **kwargs):
+        Path(dst).write_bytes(b"quantized")
+
+    onnx = pytest.importorskip("onnx")
+    quantization = pytest.importorskip("onnxruntime.quantization")
+    monkeypatch.setattr(exporter, "torch_onnx", convert)
+    monkeypatch.setattr(onnx, "load", lambda path: onnx.ModelProto())
+    monkeypatch.setattr(quantization, "quantize_dynamic", quantize)
+    monkeypatch.setattr(exporter, "_ort", lambda path: lambda case: None)
+    monkeypatch.setattr(exporter, "_check", lambda fmt, runner: ex.Check({}, False, "bad INT8"))
+    report = exporter.run(["onnx_int8"])
+    assert report["onnx"]["ok"]
+    assert report["onnx_int8"] == {"ok": False, "error": "bad INT8"}
+    source = tmp_path / "model.onnx"
+    assert source.read_bytes() == b"float"
+    assert target.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
+@pytest.mark.parametrize("payload", [b"", b"complete"])
+def test_keras_onnx_without_runtime_requires_nonempty_file(tmp_path, monkeypatch, payload):
+    class Model:
+        def export(self, path, **kwargs):
+            Path(path).write_bytes(payload)
+
+    target = tmp_path / "model.onnx"
+    target.write_bytes(b"working")
+    exporter = ex.Exporter(Model(), "keras", ex.Samples("tensor", [], []), tmp_path)
+    monkeypatch.setattr(exporter, "_ort", lambda path: None)
+    result = exporter.run(["onnx"])["onnx"]
+    assert result["ok"] is bool(payload)
+    assert target.read_bytes() == (payload or b"working")
+    assert list(tmp_path.iterdir()) == [target]
+    if payload:
+        assert "install onnxruntime" in result["note"]
