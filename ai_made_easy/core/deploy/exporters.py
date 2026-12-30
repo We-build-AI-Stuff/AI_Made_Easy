@@ -234,8 +234,9 @@ def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def match_detections(ref: np.ndarray, got: np.ndarray) -> tuple[int, int, float]:
     """(matched, compared, score diff) for padded [D, 6] detections. A reference
     detection matches an exported one with the same label, a score within 0.02 and IoU >=
-    0.9 (or every corner within half a pixel, for zero-area boxes). Detections tied with the last kept score are not compared: which of
-    equal scores survive the cut is arbitrary."""
+    0.9 (or every corner within half a pixel, for zero-area boxes). The last kept
+    score can select arbitrary tied boxes. If all boxes tie, compare their scores
+    without requiring identical coordinates."""
     ref = ref[ref[:, 4] > 0]
     got = got[got[:, 4] > 0]
     if not len(ref):
@@ -243,11 +244,14 @@ def match_detections(ref: np.ndarray, got: np.ndarray) -> tuple[int, int, float]
     ref = ref[np.argsort(-ref[:, 4])]
     got = got[np.argsort(-got[:, 4])] if len(got) else got
     n = min(len(ref), len(got))
-    score_diff = float(np.abs(ref[:n, 4] - got[:n, 4]).max()) if n else 1.0
+    score_diffs = np.abs(ref[:n, 4] - got[:n, 4])
+    score_diff = float(score_diffs.max()) if n else 1.0
     cutoff = ref[-1, 4]
     decisive = ref[ref[:, 4] > cutoff + 1e-3] if len(ref) > 1 else ref
     if not len(decisive):
-        return len(ref), len(ref), score_diff
+        # The cutoff can change which boxes survive, but a missing prediction
+        # or one with a different score cannot count as a match.
+        return int((score_diffs <= 0.02).sum()), len(ref), score_diff
     if not len(got):
         return 0, len(decisive), score_diff
     ious = _iou(decisive[:, :4], got[:, :4])

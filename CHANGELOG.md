@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When all detection scores tie, missing predictions and changed scores
+  no longer count as matching boxes during export checks.
 - Export checks reject NaN and infinite predictions before reporting a match
   or computing accuracy, including for INT8 and stochastic models.
 - Opening another desktop window with the same theme avoids resetting Qt styles.

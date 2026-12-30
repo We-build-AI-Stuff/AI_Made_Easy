@@ -53,6 +53,19 @@ def test_detection_matching_ignores_ties_and_handles_flat_boxes():
     assert ex.match_detections(np.zeros((4, 6)), np.zeros((4, 6))) == (0, 0, 0.0)
 
 
+@pytest.mark.parametrize("remaining,score,matched", [(0, 0, 0), (1, 0.25, 1), (3, 0.1, 0), (3, 0.26, 3)])
+def test_tied_detections_still_need_exported_scores(remaining, score, matched):
+    ref = np.array([[0, 0, 4, 4, 0.25, 1], [8, 8, 9, 9, 0.25, 1], [1, 1, 2, 2, 0.25, 1]])
+    got = np.zeros_like(ref)
+    got[:remaining] = ref[:remaining]
+    got[:remaining, 4] = score
+    assert ex.match_detections(ref, got)[:2] == (matched, len(ref))
+    check = ex.compare("detector", False, [ref], [got])
+    assert check.ok == (matched == len(ref))
+    quantized = ex.compare("detector", True, [ref], [got])
+    assert quantized.ok and quantized.metrics["matched_detections"] == round(matched / len(ref), 4)
+
+
 def test_compare_float_int8_and_accuracy():
     refs = [np.array([[2.0, 1.0, 0.0]]), np.array([[0.0, 3.0, 1.0]])]
     close = [r + 1e-6 for r in refs]
