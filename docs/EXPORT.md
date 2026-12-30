@@ -16,6 +16,11 @@ Float and INT8 files are updated independently. If quantization fails, check the
 report before using an older INT8 file with a newly exported float model.
 Exports that produce separate weights files cannot use this single-file operation.
 
+When rerunning LiteRT conversions, check the new entry in `export_report.json`.
+If the TensorFlow process stops early, the affected format reports a failure.
+Previously exported formats outside the retry keep their entries when you run
+`python export_formats.py litert_int8`.
+
 Pick formats when you build a package: **Deploy** on the Experiments page (desktop and
 web), the pipeline **Export** stage, or the command line:
 

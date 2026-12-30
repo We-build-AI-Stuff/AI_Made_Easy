@@ -186,6 +186,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -231,6 +232,14 @@ def samples() -> "exporters.Samples":
                                   graph=graph)
 
 
+def save_report() -> None:
+    """Leave the last complete report readable if writing is interrupted."""
+    with tempfile.TemporaryDirectory(dir=HERE, prefix=".report-") as folder:
+        candidate = Path(folder) / REPORT.name
+        candidate.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+        candidate.replace(REPORT)
+
+
 def tensorflow_backend(formats: list) -> None:
     """LiteRT int8 (and LiteRT without litert-torch) need Keras on TensorFlow: rerun
     those formats in a TensorFlow-backend process, which reads the same .keras file."""
@@ -238,8 +247,16 @@ def tensorflow_backend(formats: list) -> None:
     proc = subprocess.run([sys.executable, __file__, *formats], cwd=HERE, env=env,
                           capture_output=True, encoding="utf-8", errors="replace")
     print(proc.stdout.replace("EXPORT-DONE", "").rstrip())
-    if REPORT.exists():
-        report["formats"].update(json.loads(REPORT.read_text(encoding="utf-8")).get("formats", {{}}))
+    if proc.returncode or "EXPORT-DONE" not in proc.stdout.splitlines():
+        detail = (proc.stderr.strip() or proc.stdout.strip())[-1500:]
+        error = f"TensorFlow conversion stopped (exit {{proc.returncode}}): {{detail}}"
+        for fmt in formats:
+            report["formats"][fmt] = {{"ok": False, "error": error}}
+        return
+    current = json.loads(REPORT.read_text(encoding="utf-8")).get("formats", {{}})
+    for fmt in formats:
+        report["formats"][fmt] = current.get(
+            fmt, {{"ok": False, "error": "TensorFlow did not report a result"}})
 
 
 todo = list(FORMATS)
@@ -253,7 +270,9 @@ if FRAMEWORK == "keras" and todo:
     if litert and not on_tf and importlib.util.find_spec("tensorflow") is not None and (
             "litert_int8" in litert or importlib.util.find_spec("litert_torch") is None):
         todo = [f for f in todo if f not in litert]
-        REPORT.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+        for fmt in litert:
+            report["formats"].pop(fmt, None)
+        save_report()
         tensorflow_backend(litert)
 if todo:
     try:
@@ -273,6 +292,6 @@ for entry in report["formats"].values():
     if entry.get("file"):
         entry["file"] = os.path.relpath(entry["file"], HERE) if os.path.isabs(entry["file"]) \
             else entry["file"]
-REPORT.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+save_report()
 print("EXPORT-DONE")
 '''
