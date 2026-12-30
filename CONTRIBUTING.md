@@ -22,6 +22,21 @@ AIME_TESTS=all pytest --durations=0 --durations-min=1 > durations.log
 python scripts/find_slow_tests.py durations.log
 ```
 
+## Checking a Python wheel
+
+When changing packaging or bundled files, build a wheel in an empty directory
+and verify it from the repository root. Use a clean checkout so the comparison
+includes the intended versions of all tracked files under `ai_made_easy/`.
+
+```bash
+wheel_dir="$(mktemp -d)"
+python -m pip wheel --no-deps --wheel-dir "$wheel_dir" .
+python scripts/check_wheel.py "$wheel_dir"/*.whl
+```
+
+The check compares package files byte for byte and verifies the MIT license
+expression and license text. It neither installs the wheel nor publishes it.
+
 ## Adding a block
 
 A block is one `BlockDefinition` in the registry. The palette, the inspector, the web
