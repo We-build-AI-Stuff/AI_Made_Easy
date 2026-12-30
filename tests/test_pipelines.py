@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -262,3 +263,104 @@ def test_pipeline_failure_reports_stage_and_reason(tmp_path, monkeypatch):
     assert store.get(record.pipeline_id).message == "train: cannot load weights"
     assert events[-1]["type"] == "pipeline_done"
     assert events[-1]["message"] == record.message
+
+
+@pytest.mark.parametrize("missing", [
+    "model_dir", "student_best.pt", "student_train_pytorch.py", "inference_state.pkl",
+    "broken_record", "metadata.json", "model/model_def.py", "model.onnx",
+])
+def test_resume_checks_package_files_before_reuse(tmp_path, monkeypatch, missing):
+    data = pipeline([stage("t", "pipeline.train", design="embedded:student"),
+                     stage("x", "pipeline.export", formats="onnx")], [("t", "x")])
+    mgr, store, first = _runner(tmp_path, data)
+    model = mgr.history.path("student")
+    model.mkdir()
+    calls = []
+
+    def execute(self, stage, inputs):
+        calls.append(stage.id)
+        if stage.id == "t":
+            model.mkdir(exist_ok=True)
+            (model / "run.json").write_text(json.dumps({
+                "run_id": "student", "name": "student", "status": "finished", "framework": "pytorch",
+            }), encoding="utf-8")
+            for name in ("student_best.pt", "student_train_pytorch.py", "inference_state.pkl"):
+                (model / name).touch()
+            return {"run_id": "student", "output": {"model_dir": str(model)}}
+        folder = store.workspace(self.pipeline_id, stage.id)
+        (folder / "model").mkdir(parents=True)
+        (folder / "model/model_def.py").touch()
+        (folder / "metadata.json").write_text("{}", encoding="utf-8")
+        path = folder / "model.onnx"
+        path.write_bytes(b"model")
+        return {"output": {**inputs[0], "path": str(folder), "exports": {"onnx": str(path)}}}
+
+    monkeypatch.setattr(PipelineRunner, "_execute", execute)
+    first.start()
+    record = first.wait(30)
+    assert record.state == "finished", record.message
+    assert calls == ["t", "x"]
+    scans = []
+    scan = store.list
+
+    def counted():
+        scans.append(True)
+        return scan()
+
+    monkeypatch.setattr(store, "list", counted)
+    cached = resume(mgr, store, record.pipeline_id).wait(30)
+    assert cached.stages["x"]["state"] == "cached"
+    assert len(scans) == 1
+    folder = Path(record.stages["x"]["output"]["path"])
+    if missing == "model_dir":
+        model.rename(tmp_path / "moved")
+    elif missing == "broken_record":
+        (model / "run.json").write_text("{", encoding="utf-8")
+    elif (model / missing).is_file():
+        (model / missing).unlink()
+    else:
+        (folder / missing).unlink()
+    keep = folder / "notes.txt"
+    keep.write_text("keep", encoding="utf-8")
+    calls.clear()
+    again = resume(mgr, store, cached.pipeline_id).wait(30)
+    assert again.state == "finished", again.message
+    package_only = missing in ("metadata.json", "model/model_def.py", "model.onnx")
+    assert calls == (["x"] if package_only else ["t", "x"])
+    assert Path(again.stages["x"]["output"]["exports"]["onnx"]).is_file()
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_cache_checks_framework_files_only_for_model_runs(tmp_path):
+    mgr, _, runner = _runner(tmp_path, sample(DISTILL))
+    model = mgr.history.path("classic")
+    model.mkdir()
+    (model / "run.json").write_text(json.dumps({
+        "run_id": "classic", "name": "classic", "status": "finished", "framework": "sklearn",
+    }), encoding="utf-8")
+    scores = {"run_id": "classic", "output": {}}
+    assert runner._cached([scores]) is scores
+    candidate = {"run_id": "classic", "output": {"model_dir": str(model)}}
+    (model / "classic_train_sklearn.py").touch()
+    (model / "inference.json").touch()
+    weights = model / "classic_model.joblib"
+    weights.mkdir()
+    assert runner._cached([candidate]) is None
+    weights.rmdir()
+    weights.touch()
+    assert runner._cached([candidate]) is candidate
+
+
+@pytest.mark.parametrize("code", [3221225501, -1073741795])
+def test_pipeline_explains_windows_illegal_instruction(tmp_path, monkeypatch, code):
+    from types import SimpleNamespace
+
+    from ai_made_easy.core.pipelines.runner import PipelineError
+
+    mgr, _, runner = _runner(tmp_path, sample(DISTILL))
+    monkeypatch.setattr(mgr, "status", lambda _: {"state": "failed", "log_tail": ["forward"]})
+    monkeypatch.setattr(mgr, "wait", lambda *args, **kwargs: None)
+    failed = SimpleNamespace(status="failed", error="", returncode=code)
+    monkeypatch.setattr(mgr.history, "get", lambda _: failed)
+    with pytest.raises(PipelineError, match="0xC000001D.*illegal instruction.*forward"):
+        runner._await("quantize")

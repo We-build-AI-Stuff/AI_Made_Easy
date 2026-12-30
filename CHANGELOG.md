@@ -8,6 +8,8 @@
   Ineligible runs explain which export path to use before checking optional packages.
 - Try it and deployment packages can use fitted group thresholds. Invalid settings
   leave the previous thresholds in effect. File predictions support per-row explanations.
+- Live training charts receive pending epoch updates before the final run status,
+  including when training finishes during the initial history replay.
 - Sequence decoders use matching boolean masks for padding and future tokens.
 
 - Generated logistic regression scripts and searches handle scikit-learn 1.10,
@@ -15,6 +17,8 @@
   versions and keep the original strength and search settings.
 - Failed pipelines report the stage ID and reason in the saved record and
   completion event. A deliberate stop still reports a stopped run.
+- Pipeline resume checks the saved training script, weights and preprocessing files
+  before reusing a model. Missing files or unreadable run records trigger a rebuild.
 - CSV and Parquet exports replace the destination only after writing succeeds.
 - Run history skips malformed epoch lines and non-object run records. Epoch
   exports read the log incrementally. See the [next release plan](docs/NEXT_RELEASE.md).

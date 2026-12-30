@@ -176,26 +176,52 @@ class PipelineRunner:
         self.store.save(self.record)
         self._emit({"type": "stage", **self.record.stages[stage_id]})
 
-    def _cached(self, fingerprint: str) -> dict | None:
-        """A finished stage with this fingerprint from any pipeline run."""
+    def _cache_candidates(self) -> dict[str, list[dict]]:
+        """Index prior attempts once, keeping the store's most-recent-first order."""
+        candidates: dict[str, list[dict]] = {}
         for rec in self.store.list():
             if rec.pipeline_id == self.pipeline_id:
                 continue
             for row in rec.stages.values():
-                if row.get("fingerprint") != fingerprint or row.get("state") not in (
-                        "finished", "cached"):
-                    continue
-                run_id = row.get("run_id")
-                if run_id:
-                    try:
-                        if self.manager.history.get(run_id).status != "finished":
-                            continue
-                    except KeyError:
+                key = row.get("fingerprint")
+                if key and row.get("state") in ("finished", "cached"):
+                    candidates.setdefault(key, []).append(row)
+        return candidates
+
+    def _cached(self, candidates: list[dict]) -> dict | None:
+        """Check each candidate's files and run status at the point of reuse."""
+        from ai_made_easy.core.deploy.package import DeployError, _artifacts
+
+        for row in candidates:
+            output = row.get("output") or {}
+            model = output.get("model_dir")
+            run_id = row.get("run_id")
+            if run_id:
+                try:
+                    record = self.manager.history.get(run_id)
+                    if record.status != "finished":
                         continue
-                path = (row.get("output") or {}).get("path")
-                if path and not Path(path).exists():
+                    # Score-only stages have no model. Evaluate passes its input through.
+                    if model and Path(model) == self.manager.history.path(run_id):
+                        script, files = _artifacts(Path(model), record.framework)
+                        if not script.is_file() or any(
+                            not (f.is_dir() if f.name == "lora" else f.is_file()) for f in files
+                        ):
+                            continue
+                except (KeyError, OSError, TypeError, ValueError, DeployError):
                     continue
-                return row
+            if model and not Path(model).is_dir():
+                continue
+            package = output.get("path")
+            if package:
+                folder = Path(package)
+                if not all((folder / file).is_file()
+                           for file in ("metadata.json", "model/model_def.py")):
+                    continue
+            # Some formats are directories (e.g. SavedModel), others are files.
+            if any(not Path(path).exists() for path in output.get("exports", {}).values()):
+                continue
+            return row
         return None
 
     def _run(self) -> None:
@@ -204,8 +230,10 @@ class PipelineRunner:
         self._emit({"type": "pipeline_started", "stages": self.plan.order})
         outputs: dict[str, dict] = {}
         fingerprints: dict[str, str] = {}
+        rebuilt: set[str] = set()
         failed = False
         try:
+            candidates = self._cache_candidates()
             for stage in self.plan:
                 if self._stop.is_set() or failed:
                     self._update(stage.id, state="stopped" if self._stop.is_set()
@@ -215,7 +243,10 @@ class PipelineRunner:
                 inputs = [outputs[i] for i in stage.inputs]
                 fp = _fingerprint(stage, [fingerprints[i] for i in stage.inputs])
                 fingerprints[stage.id] = fp
-                cached = self._cached(fp)
+                # Rebuilding an input can change its weights without changing the design.
+                cached = None
+                if rebuilt.isdisjoint(stage.inputs):
+                    cached = self._cached(candidates.get(fp, []))
                 if cached is not None:
                     outputs[stage.id] = cached["output"]
                     self._update(stage.id, state="cached", fingerprint=fp,
@@ -237,6 +268,7 @@ class PipelineRunner:
                                  message=reason,
                                  finished_at=time.time())
                     continue
+                rebuilt.add(stage.id)
                 outputs[stage.id] = result["output"]
                 self._update(stage.id, state="finished", finished_at=time.time(), **result)
             self.record.state = "stopped" if self._stop.is_set() else \
@@ -266,7 +298,11 @@ class PipelineRunner:
             # no traceback (e.g. the process crashed in native code): say how it ended
             tail = [line for line in self.manager.status(run_id).get("log_tail") or []
                     if line.strip()][-2:]
-            raise PipelineError(f"the run {rec.status} (exit code {rec.returncode})"
+            reason = f"exit code {rec.returncode}"
+            # Local and remote Windows backends may return signed or unsigned NTSTATUS.
+            if rec.returncode in (0xC000001D, 0xC000001D - 2**32):
+                reason += ", Windows 0xC000001D: illegal instruction in native code"
+            raise PipelineError(f"the run {rec.status} ({reason})"
                                 + (": " + " | ".join(tail) if tail else ""))
         return {"run_id": run_id, "metrics": {k: v for k, v in rec.final_metrics.items()
                                               if isinstance(v, (int, float))}}

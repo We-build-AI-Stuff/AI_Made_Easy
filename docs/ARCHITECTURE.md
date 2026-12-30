@@ -312,7 +312,12 @@ which copies (or generates) the model's training script into the stage folder an
 the folder holds the usual script, weights, inference state and metrics. Export and
 Register call the deploy packager and the model registry. Stage fingerprints (stage,
 settings, canonical design, data fingerprint, input fingerprints, version) let a new
-attempt reuse finished stages of any earlier one. Records live in `$AIME_HOME/pipelines`.
+attempt reuse finished stages of any earlier one. Each attempt scans prior records once
+and checks files just before reuse. Reuse requires the recorded model
+directory, package metadata, model definition and exported paths to exist.
+When a stage runs again, its dependents rerun in the same attempt because new weights can change their results.
+An explicit nonempty export directory still requires a new destination. Records live
+in `$AIME_HOME/pipelines`.
 
 ## Runs, sweeps and deployment
 

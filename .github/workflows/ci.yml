@@ -81,6 +81,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,classic,umap,imbalance,explain,keras,mcp-server,serve,export,tuning]" "${{ matrix.python == '3.11' && 'pandas<3' || 'pandas>=3' }}"
+      - name: Record Windows CPU and quantization support
+        if: runner.os == 'Windows'
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name
+          python -c "import torch; print(torch.__version__, torch.backends.cpu.get_cpu_capability(), torch.backends.quantized.supported_engines, torch.backends.quantized.engine)"
       - name: Test
         # Python 3.11 keeps pandas 2 covered; the others run pandas 3
         run: pytest -q -p no:cacheprovider --max-worker-restart=0 -rfEx
