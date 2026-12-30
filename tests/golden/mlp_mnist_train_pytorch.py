@@ -823,14 +823,18 @@ _PREDICTOR = None
 
 
 def quantized_engine() -> str:
-    """A quantized-kernel backend this machine supports (fbgemm / x86 / qnnpack)."""
+    """Select an available int8 backend, keeping a usable default."""
     engines = torch.backends.quantized.supported_engines
     if sys.platform == "win32" and "qnnpack" in engines:
         torch.backends.quantized.engine = "qnnpack"
     elif torch.backends.quantized.engine == "none" or torch.backends.quantized.engine \
             not in engines:
-        torch.backends.quantized.engine = next(e for e in ("fbgemm", "x86", "qnnpack")
-                                               if e in engines)
+        for engine in ("fbgemm", "x86", "qnnpack", "onednn"):
+            if engine in engines:
+                torch.backends.quantized.engine = engine
+                break
+        else:
+            raise RuntimeError("this PyTorch build has no supported int8 quantization backend")
     return torch.backends.quantized.engine
 
 

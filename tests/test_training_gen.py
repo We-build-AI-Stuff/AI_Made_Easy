@@ -85,6 +85,10 @@ def test_pytorch_script_contract():
     ("win32", "fbgemm", ("fbgemm", "qnnpack"), "qnnpack"),
     ("win32", "fbgemm", ("fbgemm",), "fbgemm"),
     ("win32", "none", ("x86",), "x86"),
+    ("win32", "none", ("onednn",), "onednn"),
+    ("win32", "fbgemm", ("onednn",), "onednn"),
+    ("win32", "onednn", ("onednn",), "onednn"),
+    ("linux", "none", ("none",), None),
     ("linux", "fbgemm", ("fbgemm", "qnnpack"), "fbgemm"),
 ])
 def test_quantized_engine_selection(platform, engine, supported, expected):
@@ -96,7 +100,11 @@ def test_quantized_engine_selection(platform, engine, supported, expected):
                  "torch": SimpleNamespace(backends=SimpleNamespace(quantized=quantized))}
     exec(compile(ast.Module(body=[function], type_ignores=[]), "<quantized_engine>", "exec"),
          namespace)  # noqa: S102
-    assert namespace["quantized_engine"]() == expected
+    if expected is None:
+        with pytest.raises(RuntimeError, match="no supported int8"):
+            namespace["quantized_engine"]()
+    else:
+        assert namespace["quantized_engine"]() == expected
 
 
 def test_keras_script_contract():
