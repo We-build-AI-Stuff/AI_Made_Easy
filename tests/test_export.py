@@ -53,6 +53,19 @@ def test_detection_matching_ignores_ties_and_handles_flat_boxes():
     assert ex.match_detections(np.zeros((4, 6)), np.zeros((4, 6))) == (0, 0, 0.0)
 
 
+@pytest.mark.parametrize("remaining,score,matched", [(0, 0, 0), (1, 0.25, 1), (3, 0.1, 0), (3, 0.26, 3)])
+def test_tied_detections_still_need_exported_scores(remaining, score, matched):
+    ref = np.array([[0, 0, 4, 4, 0.25, 1], [8, 8, 9, 9, 0.25, 1], [1, 1, 2, 2, 0.25, 1]])
+    got = np.zeros_like(ref)
+    got[:remaining] = ref[:remaining]
+    got[:remaining, 4] = score
+    assert ex.match_detections(ref, got)[:2] == (matched, len(ref))
+    check = ex.compare("detector", False, [ref], [got])
+    assert check.ok == (matched == len(ref))
+    quantized = ex.compare("detector", True, [ref], [got])
+    assert quantized.ok and quantized.metrics["matched_detections"] == round(matched / len(ref), 4)
+
+
 def test_compare_float_int8_and_accuracy():
     refs = [np.array([[2.0, 1.0, 0.0]]), np.array([[0.0, 3.0, 1.0]])]
     close = [r + 1e-6 for r in refs]
@@ -60,7 +73,7 @@ def test_compare_float_int8_and_accuracy():
     off = [r + 0.01 for r in refs]
     check = ex.compare("tensor", False, refs, off)
     assert not check.ok and "differs" in check.note
-    # int8: never fails, reports agreement and the accuracy change
+    # int8: finite drift is informational, reports agreement and the accuracy change
     flipped = [refs[0], np.array([[3.0, 0.0, 1.0]])]
     check = ex.compare("tensor", True, refs, flipped, labels=np.array([0, 1]),
                        eval_refs=refs, eval_outs=flipped)
@@ -70,6 +83,38 @@ def test_compare_float_int8_and_accuracy():
     # segmentation-like outputs: per-pixel classes; small drift with equal classes passes
     seg = [np.random.default_rng(0).normal(size=(1, 3, 4, 4))]
     assert ex.compare("tensor", False, seg, [seg[0] + 5e-4]).ok
+
+
+@pytest.mark.parametrize("kind", ["tensor", "graph", "detector"])
+@pytest.mark.parametrize("int8", [False, True])
+def test_invalid_export_outputs_fail_before_metrics(kind, int8):
+    good = np.zeros((1, 6))
+    for invalid in (np.nan, np.inf, -np.inf):
+        bad = good.copy()
+        bad[0, 4] = invalid
+        for ref, got in ((good, bad), (bad, good)):
+            result = ex.compare(kind, int8, [good, ref], [good, got])
+            assert not result.ok and not result.metrics and "non-finite" in result.note
+
+
+def test_invalid_accuracy_and_stochastic_samples(tmp_path, monkeypatch):
+    good = np.array([[1., 0.]])
+    bad = np.array([[np.nan, 0.]])
+    for ref, got in ((good, bad), (bad, good)):
+        result = ex.compare("tensor", True, [good], [good], labels=np.array([0]),
+                            eval_refs=[ref], eval_outs=[got])
+        assert not result.ok and "non-finite" in result.note
+
+    samples = ex.random_samples("tensor", (2,))
+    exporter = ex.Exporter(None, "pytorch", samples, tmp_path)
+    probes = iter([good, bad, good, good + 1])
+    monkeypatch.setattr(exporter, "reference", lambda case: next(probes))
+    with pytest.raises(ValueError, match="non-finite"):
+        exporter.stochastic()
+    assert exporter.stochastic()
+    exporter._refs = [good] * len(samples.cases)
+    assert exporter._check("onnx", lambda case: good + 2).ok
+    assert not exporter._check("onnx", lambda case: bad).ok
 
 
 def test_samples_from_a_run_and_random():

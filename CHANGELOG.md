@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+- When all detection scores tie, missing predictions and changed scores
+  no longer count as matching boxes during export checks.
+- Export checks reject NaN and infinite predictions before reporting a match
+  or computing accuracy, including for INT8 and stochastic models.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
+- GGUF checks disable individual GPU operations when llama-cpp-python supports
+  that option, avoiding false validation failures on Apple silicon.
 - Hugging Face GGUF exports preserve the previous model if writing or checking
   the new file fails. Allow space for both files during conversion.
 - The GGUF extra includes protobuf so Transformers can load SentencePiece

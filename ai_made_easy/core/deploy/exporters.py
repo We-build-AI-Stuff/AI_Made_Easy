@@ -234,8 +234,9 @@ def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def match_detections(ref: np.ndarray, got: np.ndarray) -> tuple[int, int, float]:
     """(matched, compared, score diff) for padded [D, 6] detections. A reference
     detection matches an exported one with the same label, a score within 0.02 and IoU >=
-    0.9 (or every corner within half a pixel, for zero-area boxes). Detections tied with the last kept score are not compared: which of
-    equal scores survive the cut is arbitrary."""
+    0.9 (or every corner within half a pixel, for zero-area boxes). The last kept
+    score can select arbitrary tied boxes. If all boxes tie, compare their scores
+    without requiring identical coordinates."""
     ref = ref[ref[:, 4] > 0]
     got = got[got[:, 4] > 0]
     if not len(ref):
@@ -243,11 +244,14 @@ def match_detections(ref: np.ndarray, got: np.ndarray) -> tuple[int, int, float]
     ref = ref[np.argsort(-ref[:, 4])]
     got = got[np.argsort(-got[:, 4])] if len(got) else got
     n = min(len(ref), len(got))
-    score_diff = float(np.abs(ref[:n, 4] - got[:n, 4]).max()) if n else 1.0
+    score_diffs = np.abs(ref[:n, 4] - got[:n, 4])
+    score_diff = float(score_diffs.max()) if n else 1.0
     cutoff = ref[-1, 4]
     decisive = ref[ref[:, 4] > cutoff + 1e-3] if len(ref) > 1 else ref
     if not len(decisive):
-        return len(ref), len(ref), score_diff
+        # The cutoff can change which boxes survive, but a missing prediction
+        # or one with a different score cannot count as a match.
+        return int((score_diffs <= 0.02).sum()), len(ref), score_diff
     if not len(got):
         return 0, len(decisive), score_diff
     ious = _iou(decisive[:, :4], got[:, :4])
@@ -267,9 +271,17 @@ class Check:
     note: str
 
 
+def _finite_outputs(refs: list, outs: list) -> bool:
+    return all(np.isfinite(a).all() for group in (refs, outs) for a in group)
+
+
 def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
             eval_refs=None, eval_outs=None, source: str = "PyTorch",
             tol: float = FLOAT_TOL) -> Check:
+    # Check before filtering padded boxes or computing maxima and class indices.
+    if not _finite_outputs(refs, outs):
+        what = "token scores" if kind == "tokens" else "model outputs"
+        return Check({}, False, f"cannot compare non-finite {what}")
     metrics: dict = {}
     if kind == "detector":
         matched = compared = 0
@@ -299,6 +311,8 @@ def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
     if total:
         metrics["top1_agreement"] = round(agree / total, 4)
     if labels is not None and eval_refs and eval_outs:
+        if not _finite_outputs(eval_refs, eval_outs):
+            return Check({}, False, "cannot measure accuracy on non-finite outputs")
         acc_ref = _accuracy(eval_refs, labels, kind)
         acc_got = _accuracy(eval_outs, labels, kind)
         if acc_ref is not None and acc_got is not None:
@@ -374,6 +388,21 @@ def _coreml_numpy_compat():
         yield
     finally:
         ops._cast = original
+
+
+def llama_validation_options(factory: Callable) -> dict:
+    """Use CPU math for score comparisons even on accelerator-enabled builds."""
+    import inspect
+
+    # n_gpu_layers=0 still permits offloading individual operations. Older
+    # llama-cpp-python releases expose only some of these controls.
+    params = inspect.signature(factory).parameters
+    options = {"n_gpu_layers": 0, "type_k": 0, "type_v": 0, "flash_attn": False}
+    for key in ("offload_kqv", "op_offload"):
+        if key in params:
+            options[key] = False
+    return options
+
 
 class Exporter:
     """Runs the requested formats for one model and collects a report."""
@@ -475,6 +504,8 @@ class Exporter:
         if not hasattr(self, "_stochastic"):
             case = self.samples.cases[0]
             a, b = self.reference(case), self.reference(case)
+            if not _finite_outputs([a], [b]):
+                raise ValueError("non-finite model outputs while checking for stochastic inference")
             self._stochastic = bool(a.shape == b.shape and a.size and
                                     not np.allclose(a, b, rtol=0, atol=1e-6))
         return self._stochastic
@@ -482,12 +513,14 @@ class Exporter:
     def _check(self, fmt: str, runner: Runner) -> Check:
         outs = [np.asarray(runner(c)) for c in self.samples.cases]
         if self.stochastic():
+            if not _finite_outputs(self.refs(), outs):
+                return Check({}, False, "cannot compare non-finite stochastic outputs")
             for r, g in zip(self.refs(), outs, strict=True):
                 if r.size != g.size:
                     return Check({}, False, f"output shape {g.shape} differs from {r.shape}")
             return Check({"stochastic": 1}, True,
                          "the model samples at inference (dropout or Bayesian layers stay "
-                         "on), so outputs were checked for shape, not value")
+                         "on), so we checked output size and finiteness")
         int8 = fmt in INT8_FORMATS or fmt in GGUF_QUANT
         labels = self.samples.labels
         eval_outs = None
@@ -808,8 +841,8 @@ class Exporter:
         # on the CPU with a float32 cache (llama.cpp keeps keys and values in float16 by
         # default, which alone moves the logits by ~5e-4)
         llm = Llama(model_path=str(path), n_ctx=context, logits_all=True, verbose=False,
-                    n_gpu_layers=0, type_k=0, type_v=0, flash_attn=False,
-                    n_threads=max(1, min(4, os.cpu_count() or 1)))
+                    n_threads=max(1, min(4, os.cpu_count() or 1)),
+                    **llama_validation_options(Llama))
 
         def run(case: tuple) -> np.ndarray:
             rows = []
