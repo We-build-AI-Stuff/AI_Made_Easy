@@ -48,6 +48,13 @@ Record the CPU model and the following details when reporting the problem.
 python -c "import torch; print(torch.__version__, torch.backends.cpu.get_cpu_capability(), torch.backends.quantized.supported_engines, torch.backends.quantized.engine)"
 ```
 
+Windows CI checks dynamic and static int8 linear layers in a separate process
+on oneDNN runners. If the process exits with an illegal instruction, CI tries
+the same inputs with [oneDNN CPU dispatch](https://uxlfoundation.github.io/oneDNN/v3.9/dev_guide_cpu_dispatcher_control.html)
+limited to AVX2. Only a successful retry sets that limit for the remaining
+job steps. Existing CPU limits are preserved. The regular tests still run.
+The application does not change the user's CPU settings.
+
 ## Where a model can go
 
 | Where | How | Sign-in |
