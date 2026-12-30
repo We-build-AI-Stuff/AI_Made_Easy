@@ -267,9 +267,17 @@ class Check:
     note: str
 
 
+def _finite_outputs(refs: list, outs: list) -> bool:
+    return all(np.isfinite(a).all() for group in (refs, outs) for a in group)
+
+
 def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
             eval_refs=None, eval_outs=None, source: str = "PyTorch",
             tol: float = FLOAT_TOL) -> Check:
+    # Check before filtering padded boxes or computing maxima and class indices.
+    if not _finite_outputs(refs, outs):
+        what = "token scores" if kind == "tokens" else "model outputs"
+        return Check({}, False, f"cannot compare non-finite {what}")
     metrics: dict = {}
     if kind == "detector":
         matched = compared = 0
@@ -288,8 +296,6 @@ def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
     worst = 0.0
     for r, g in zip(refs, outs, strict=True):
         g = np.asarray(g, np.float64).reshape(r.shape)
-        if kind == "tokens" and not (np.isfinite(r).all() and np.isfinite(g).all()):
-            return Check({}, False, "cannot compare non-finite token scores")
         diff = float(np.abs(g - r).max()) if r.size else 0.0
         diffs.append(diff)
         worst = max(worst, diff / _scale(r))
@@ -301,6 +307,8 @@ def compare(kind: str, int8: bool, refs: list, outs: list, *, labels=None,
     if total:
         metrics["top1_agreement"] = round(agree / total, 4)
     if labels is not None and eval_refs and eval_outs:
+        if not _finite_outputs(eval_refs, eval_outs):
+            return Check({}, False, "cannot measure accuracy on non-finite outputs")
         acc_ref = _accuracy(eval_refs, labels, kind)
         acc_got = _accuracy(eval_outs, labels, kind)
         if acc_ref is not None and acc_got is not None:
@@ -492,6 +500,8 @@ class Exporter:
         if not hasattr(self, "_stochastic"):
             case = self.samples.cases[0]
             a, b = self.reference(case), self.reference(case)
+            if not _finite_outputs([a], [b]):
+                raise ValueError("non-finite model outputs while checking for stochastic inference")
             self._stochastic = bool(a.shape == b.shape and a.size and
                                     not np.allclose(a, b, rtol=0, atol=1e-6))
         return self._stochastic
@@ -499,12 +509,14 @@ class Exporter:
     def _check(self, fmt: str, runner: Runner) -> Check:
         outs = [np.asarray(runner(c)) for c in self.samples.cases]
         if self.stochastic():
+            if not _finite_outputs(self.refs(), outs):
+                return Check({}, False, "cannot compare non-finite stochastic outputs")
             for r, g in zip(self.refs(), outs, strict=True):
                 if r.size != g.size:
                     return Check({}, False, f"output shape {g.shape} differs from {r.shape}")
             return Check({"stochastic": 1}, True,
                          "the model samples at inference (dropout or Bayesian layers stay "
-                         "on), so outputs were checked for shape, not value")
+                         "on), so we checked output size and finiteness")
         int8 = fmt in INT8_FORMATS or fmt in GGUF_QUANT
         labels = self.samples.labels
         eval_outs = None

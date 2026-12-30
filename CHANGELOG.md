@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export checks reject NaN and infinite predictions before reporting a match
+  or computing accuracy, including for INT8 and stochastic models.
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
 - GGUF checks disable individual GPU operations when llama-cpp-python supports
