@@ -131,8 +131,20 @@ so `epoch` and `metric.epoch` metrics appear as `metric.epoch` and
 `metric.metric.epoch`. This rule applies across rows and projects. Other names
 such as `loss` and `metric.loss` stay unchanged.
 
-Epoch CSV exports read each run log once. Metrics that appear later get their
-own columns, with blank cells for earlier epochs. The exporter buffers up to
+Keep each run folder named after its `run_id`. History skips a mismatched
+record so a copied folder cannot read another run's epochs or redirect updates.
+The files stay on disk for recovery.
+
+On Windows, history waits briefly if another process has the run summary
+open. It retries only the file replacement, so it never appends the same
+epoch twice during a retry. If a write still fails, the live run reports
+the error and continues reading worker output until the process finishes.
+The saved summary may be out of date. Check free space, folder permissions
+and open files before resuming from the last checkpoint.
+
+Exports sort run paths first and load each saved graph on demand. Both summary
+and epoch CSV exports read each record once. Columns that appear later have
+blank cells for earlier rows. The CSV exporter buffers up to
 1 MiB of encoded rows before using a temporary file beside the destination.
 Allow room for both the temporary data and the new CSV. If reading or writing
 fails, the previous export stays in place.
@@ -142,7 +154,7 @@ temporary file beside the destination to discover all column names and types
 before writing the first row group. This keeps a late metric or an integer that
 later becomes a decimal consistent across the file. Allow space for the temporary
 rows and the new Parquet file. The extra disk I/O trades some speed for a lower
-memory requirement. Run summaries still use a single table.
+memory requirement. Parquet run summaries still use a single table.
 
 ## API, web and MCP
 

@@ -34,8 +34,11 @@ def _cell(value):  # noqa: ANN001, ANN202
 
 
 def run_rows(history: RunHistory, project: str | None = None) -> list[dict]:
-    rows = []
-    for rec in reversed(history.list(project=project)):
+    return list(_iter_run_rows(history, project))
+
+
+def _iter_run_rows(history: RunHistory, project: str | None) -> Iterator[dict]:
+    for rec in history.iter_records(project=project, oldest_first=True):
         row = {"run_id": rec.run_id, "name": rec.name, "project": rec.project,
                "kind": rec.kind, "framework": rec.framework, "status": rec.status,
                "created_at": rec.created_at, "finished_at": rec.finished_at,
@@ -45,8 +48,7 @@ def run_rows(history: RunHistory, project: str | None = None) -> list[dict]:
         row.update({f"param.{k}": _cell(v) for k, v in rec.params.items()})
         row.update({f"final.{k}": v for k, v in rec.final_metrics.items()})
         row.update({f"best.{k}": v for k, v in rec.best_metrics.items()})
-        rows.append(row)
-    return rows
+        yield row
 
 
 def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
@@ -54,7 +56,7 @@ def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
 
 
 def _iter_epoch_rows(history: RunHistory, project: str | None) -> Iterator[dict]:
-    for rec in reversed(history.list(project=project)):
+    for rec in history.iter_records(project=project, oldest_first=True):
         for event in history.iter_epochs(rec.run_id):
             row = {"run_id": rec.run_id, "name": rec.name, "epoch": event.get("epoch")}
             for key, value in (event.get("metrics") or {}).items():
@@ -64,8 +66,8 @@ def _iter_epoch_rows(history: RunHistory, project: str | None) -> Iterator[dict]
             yield row
 
 
-def _write_epoch_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
-    """Discover late metrics without rereading a live log or retaining every epoch."""
+def _write_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
+    """Discover late columns without rereading live records or retaining every row."""
     columns: dict[str, None] = {}
     count = 0
     with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, dir=out.parent) as spool:
@@ -220,9 +222,11 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
         os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
-        if epochs:
-            write = _write_epoch_csv if fmt == "csv" else _write_epoch_parquet
-            count, width = write(staged, _iter_epoch_rows(history, project))
+        if fmt == "csv":
+            source = _iter_epoch_rows if epochs else _iter_run_rows
+            count, width = _write_csv(staged, source(history, project))
+        elif epochs:
+            count, width = _write_epoch_parquet(staged, _iter_epoch_rows(history, project))
         else:
             rows = run_rows(history, project)
             columns = list(dict.fromkeys(k for row in rows for k in row))

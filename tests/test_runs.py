@@ -184,3 +184,102 @@ def test_deterministic_runs_reproduce_exactly(tmp_path, framework):
     assert ra.status == rb.status == "finished", (ra.error, rb.error)
     assert [e["metrics"] for e in mgr.history.epochs(a)] == \
         [e["metrics"] for e in mgr.history.epochs(b)]
+
+
+@pytest.mark.parametrize("code, failures, expected", [(5, 2, 3), (32, 1, 2), (5, 99, 6), (None, 1, 1)])
+def test_run_record_replacement_retries_only_windows_locks(tmp_path, monkeypatch, code,
+                                                            failures, expected):
+    from pathlib import Path
+
+    history = RunHistory(tmp_path)
+    record = history.create(tiny_classifier_dict())
+    folder = history.path(record.run_id)
+    neighbor = folder / "run.tmp"
+    neighbor.write_bytes(b"unrelated")
+    replace = Path.replace
+    calls = []
+
+    def locked(path, target):
+        calls.append(path)
+        if len(calls) <= failures:
+            error = PermissionError("locked")
+            error.winerror = code
+            raise error
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    if expected <= failures:
+        with pytest.raises(PermissionError, match="locked"):
+            history.update(record.run_id, name="updated")
+        assert history.get(record.run_id).name == record.name
+    else:
+        history.update(record.run_id, name="updated")
+        assert history.get(record.run_id).name == "updated"
+    assert len(calls) == expected
+    assert neighbor.read_bytes() == b"unrelated"
+    assert set(folder.iterdir()) == {neighbor, folder / "run.json"}
+
+
+@pytest.mark.parametrize("method", ["update", "append_epoch", "finalize"])
+def test_history_write_error_does_not_strand_event_reader(tmp_path, monkeypatch, method):
+    from ai_made_easy.core.runner.manager import TrainingRun
+
+    history = RunHistory(tmp_path)
+    record = history.create(tiny_classifier_dict())
+    run = TrainingRun(record.run_id, tmp_path / "script.py", tmp_path, history)
+    events = []
+    run.listeners.append(lambda rid, event: events.append(event))
+
+    def denied(*args, **kwargs):
+        raise PermissionError("record is locked")
+
+    monkeypatch.setattr(history, method, denied)
+    run.record({"type": "env", "python": "3.12"})
+    run.record({"type": "epoch", "epoch": 1, "total": 1, "metrics": {"loss": 0.1}})
+    run.record({"type": "done", "returncode": 0})
+    assert run.state == "failed" and "record is locked" in run.error
+    assert events[-1]["type"] == "done" and events[-1]["returncode"] != 0
+    assert any(event["type"] == "error" for event in events)
+    if method != "finalize":
+        assert history.get(record.run_id).status == "failed"
+
+
+def test_worker_completes_after_environment_write_failure(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path)
+    manager = RunManager(history)
+    update = history.update
+
+    def block_env(run_id, **fields):
+        if "env" in fields:
+            raise PermissionError("locked run.json")
+        return update(run_id, **fields)
+
+    def write(folder):
+        script = folder / "stage.py"
+        script.write_text("print('still draining')", encoding="utf-8")
+        return script
+
+    monkeypatch.setattr(history, "update", block_env)
+    run_id = manager.start_stage(Graph.from_dict(tiny_classifier_dict()), write)
+    status = manager.wait(run_id, timeout=30)
+    assert status["state"] == "failed" and "locked run.json" in status["error"]
+    assert "still draining" in status["log_tail"]
+    assert history.get(run_id).status == "failed"
+
+
+def test_failed_final_save_keeps_resume_checkpoint(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path)
+    record = history.create(tiny_classifier_dict())
+    checkpoint = history.path(record.run_id) / "resume.pt"
+    checkpoint.write_bytes(b"checkpoint")
+
+    def fail(record):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history, "save", fail)
+        with pytest.raises(OSError, match="disk full"):
+            history.finalize(record.run_id, "finished", 0)
+    assert checkpoint.read_bytes() == b"checkpoint"
+    history.finalize(record.run_id, "finished", 0)
+    assert not checkpoint.exists()
