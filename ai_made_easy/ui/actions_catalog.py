@@ -165,6 +165,8 @@ CATALOG: list[ActionSpec] = [
                separator_after=True),
     ActionSpec("export.runs", "Run &History (CSV / Parquet)…", "E&xport", "act_export_runs",
                tooltip="Every run with its parameters and metrics, for notebooks"),
+    ActionSpec("export.epochs", "Epoch History (CSV / Parquet)…", "E&xport", "act_export_epochs",
+               tooltip="One row per recorded epoch with its run ID, name and metrics"),
 
     # ---- Help ----
     ActionSpec("help.shortcuts", "&Keyboard Shortcuts", "&Help", "act_shortcuts",

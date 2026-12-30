@@ -121,8 +121,14 @@ aime runs export -o epochs.csv --epochs         # one row per epoch
 ```
 
 Each run row has its identity, status, timing and backend, then `param.<block.param>`,
-`final.<metric>` and `best.<metric>` columns. The desktop app has **Export ▸ Run
-History**, and the web API has `GET /api/export/runs?format=parquet`.
+`final.<metric>` and `best.<metric>` columns. In the desktop app, choose **Export ▸ Run History**
+for summaries or **Export ▸ Epoch History** for one row per recorded epoch.
+Both commands export across projects. Use a `.csv` or `.parquet` filename.
+The app stays responsive while it writes. Wait for the status bar to show
+the row count before closing the window or starting another history export.
+
+For the web API, use `GET /api/export/runs?format=parquet`. Add `&epochs=true`
+for epoch rows or `&project=demo` to restrict the export to one project.
 
 ## API, web and MCP
 

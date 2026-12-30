@@ -75,6 +75,30 @@ def test_export_respects_read_only_file(tmp_path):
         out.chmod(0o600)
 
 
+def test_history_api_and_cli_explain_write_errors(monkeypatch, capsys, tmp_path):
+    from argparse import Namespace
+    from types import SimpleNamespace
+
+    from ai_made_easy.cli.runs import _runs_command
+    from ai_made_easy.core import api
+    from ai_made_easy.core.api import tools
+
+    target = tmp_path / "report.csv"
+    target.write_bytes(b"previous")
+    target.chmod(0o444)
+    history = RunHistory(tmp_path / "runs")
+    monkeypatch.setattr(tools, "manager", lambda: SimpleNamespace(history=history))
+    try:
+        with pytest.raises(api.ApiError, match="read-only"):
+            api.export_runs(str(target))
+        args = Namespace(action="export", out=str(target), project=None, epochs=True)
+        assert _runs_command(args) == 1
+        assert "read-only" in capsys.readouterr().err
+        assert target.read_bytes() == b"previous"
+    finally:
+        target.chmod(0o600)
+
+
 def test_export_preserves_linux_acl(tmp_path, monkeypatch):
     import os
     import sys
