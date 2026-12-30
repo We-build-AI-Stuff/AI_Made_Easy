@@ -4,6 +4,8 @@
 
 - Opening another desktop window with the same theme avoids resetting Qt styles.
 - Modal supports a GPU count. The optional GPU workflow runs only on manual request.
+- GGUF checks disable individual GPU operations when llama-cpp-python supports
+  that option, avoiding false validation failures on Apple silicon.
 - Hugging Face GGUF exports preserve the previous model if writing or checking
   the new file fails. Allow space for both files during conversion.
 - The GGUF extra includes protobuf so Transformers can load SentencePiece

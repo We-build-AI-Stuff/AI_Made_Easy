@@ -426,6 +426,8 @@ def _check(model_dir: Path, path: Path, quant: str = "") -> dict:
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    from ai_made_easy.core.deploy.exporters import llama_validation_options
+
     tok = AutoTokenizer.from_pretrained(model_dir)
     ids = [tok.encode(t, add_special_tokens=False) for t in SAMPLE_TEXTS]
     vocab = Llama(model_path=str(path), vocab_only=True, verbose=False)
@@ -437,7 +439,7 @@ def _check(model_dir: Path, path: Path, quant: str = "") -> dict:
     model = AutoModelForCausalLM.from_pretrained(model_dir, torch_dtype=torch.float32).eval()
     longest = max(len(i) for i in ids)
     llm = Llama(model_path=str(path), n_ctx=max(longest, 64), logits_all=True, verbose=False,
-                n_gpu_layers=0, type_k=0, type_v=0, flash_attn=False)
+                **llama_validation_options(Llama))
     worst, agree, total = 0.0, 0, 0
     for row in ids:
         with torch.no_grad():

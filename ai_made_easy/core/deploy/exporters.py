@@ -375,6 +375,21 @@ def _coreml_numpy_compat():
     finally:
         ops._cast = original
 
+
+def llama_validation_options(factory: Callable) -> dict:
+    """Use CPU math for score comparisons even on accelerator-enabled builds."""
+    import inspect
+
+    # n_gpu_layers=0 still permits offloading individual operations. Older
+    # llama-cpp-python releases expose only some of these controls.
+    params = inspect.signature(factory).parameters
+    options = {"n_gpu_layers": 0, "type_k": 0, "type_v": 0, "flash_attn": False}
+    for key in ("offload_kqv", "op_offload"):
+        if key in params:
+            options[key] = False
+    return options
+
+
 class Exporter:
     """Runs the requested formats for one model and collects a report."""
 
@@ -808,8 +823,8 @@ class Exporter:
         # on the CPU with a float32 cache (llama.cpp keeps keys and values in float16 by
         # default, which alone moves the logits by ~5e-4)
         llm = Llama(model_path=str(path), n_ctx=context, logits_all=True, verbose=False,
-                    n_gpu_layers=0, type_k=0, type_v=0, flash_attn=False,
-                    n_threads=max(1, min(4, os.cpu_count() or 1)))
+                    n_threads=max(1, min(4, os.cpu_count() or 1)),
+                    **llama_validation_options(Llama))
 
         def run(case: tuple) -> np.ndarray:
             rows = []
