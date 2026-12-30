@@ -135,6 +135,13 @@ Keep each run folder named after its `run_id`. History skips a mismatched
 record so a copied folder cannot read another run's epochs or redirect updates.
 The files stay on disk for recovery.
 
+On Windows, history waits briefly if another process has the run summary
+open. It retries only the file replacement, so it never appends the same
+epoch twice during a retry. If a write still fails, the live run reports
+the error and continues reading worker output until the process finishes.
+The saved summary may be out of date. Check free space, folder permissions
+and open files before resuming from the last checkpoint.
+
 Exports sort run paths first and load each saved graph on demand. Both summary
 and epoch CSV exports read each record once. Columns that appear later have
 blank cells for earlier rows. The CSV exporter buffers up to

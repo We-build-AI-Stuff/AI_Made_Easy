@@ -88,6 +88,7 @@ class TrainingRun:
         self.epochs: list[dict] = []
         self.latest_samples: dict | None = None   # last "samples" event (live sample grid)
         self.error: str | None = None
+        self._history_error = ""
         self.process: subprocess.Popen | None = None
         self.listeners: list[Listener] = []
         self._lock = threading.Lock()
@@ -112,14 +113,47 @@ class TrainingRun:
             new = min(self.event_count - seen, len(self.events))
             return (self.events[len(self.events) - new:] if new > 0 else []), self.event_count
 
+    def _remember(self, event: dict) -> None:
+        self.events.append(event)
+        self.event_count += 1
+        if len(self.events) > MAX_EVENTS:
+            del self.events[: len(self.events) - MAX_EVENTS]
+
     def record(self, event: dict) -> None:
-        finished = False
+        kind = event.get("type")
+        warning = None
         with self._lock:
-            self.events.append(event)
-            self.event_count += 1
-            if len(self.events) > MAX_EVENTS:
-                del self.events[: len(self.events) - MAX_EVENTS]
-            kind = event.get("type")
+            # Keep stop and completion mutually exclusive. Never publish a successful
+            # done event if the history could not be saved.
+            finished = kind == "done" and self.state not in FINAL_STATES
+            if finished:
+                code = int(event.get("returncode", 1))
+                if self._history_error and not code:
+                    code = 1
+            if self.history is not None:
+                try:
+                    if kind == "epoch":
+                        self.history.append_epoch(self.run_id, event)
+                    elif kind in ("env", "resources"):
+                        data = {k: v for k, v in event.items() if k != "type"}
+                        self.history.update(self.run_id, **{kind: data})
+                    elif finished:
+                        self.history.finalize(self.run_id, "failed" if code else "finished",
+                                              code, self.error or self._history_error)
+                except OSError as exc:
+                    # The reader must keep draining stdout or the worker can block.
+                    if not self._history_error:
+                        self._history_error = f"Could not save run history: {exc}"
+                        self.error = self._history_error
+                        warning = {"type": "error", "traceback": self.error}
+                        self._remember(warning)
+                    if finished:
+                        code = code or 1
+            if finished:
+                self.returncode = code
+                self.state = "finished" if code == 0 else "failed"
+                event = {**event, "returncode": code}
+            self._remember(event)
             if kind == "epoch":
                 self.epochs.append(event)
             elif kind == "log":
@@ -130,32 +164,16 @@ class TrainingRun:
                 self.latest_samples = event
             elif kind == "error":
                 self.error = str(event.get("traceback", ""))
-            elif kind == "done" and self.state not in FINAL_STATES:
-                code = int(event.get("returncode", 1))
-                self.returncode = code
-                self.state = "finished" if code == 0 else "failed"
-                finished = True
         if self.mirror is not None and kind == "epoch":
             self.mirror.epoch(event)
-        if self.history is not None:
-            if kind == "epoch":
-                self.history.append_epoch(self.run_id, event)
-            elif kind == "env":
-                self.history.update(self.run_id, env={k: v for k, v in event.items()
-                                                      if k != "type"})
-            elif kind == "resources":
-                self.history.update(self.run_id, resources={k: v for k, v in event.items()
-                                                            if k != "type"})
-            if finished:
-                self.history.finalize(self.run_id, self.state, self.returncode,
-                                      self.error or "")
         if finished:
             self._finish_tracking()
-        for listener in list(self.listeners):
-            try:
-                listener(self.run_id, event)
-            except Exception:  # noqa: BLE001 — a bad subscriber must not kill the pump
-                pass
+        for message in (warning, event) if warning else (event,):
+            for listener in list(self.listeners):
+                try:
+                    listener(self.run_id, message)
+                except Exception:  # noqa: BLE001 — a bad subscriber must not kill the pump
+                    pass
 
     def process_exited(self, code: int) -> None:
         """Worker died without a ``done`` event (killed, segfault, …)."""

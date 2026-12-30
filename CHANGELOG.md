@@ -8,6 +8,9 @@
   that first appear later in training.
 - Resuming a run now processes one epoch at a time and stages both history
   files before replacement to protect against interrupted writes.
+- Run history retries brief Windows file locks. A persistent write failure
+  reports a failed run instead of leaving a sweep waiting indefinitely.
+  Resume files remain available if the final summary cannot be saved.
 - History skips records whose run ID disagrees with their folder, preventing
   cross-project epoch exports and updates to the wrong run.
 - CSV exports buffer both run summaries and epochs, keeping late columns.
