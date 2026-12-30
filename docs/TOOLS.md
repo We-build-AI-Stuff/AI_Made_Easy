@@ -131,6 +131,11 @@ so `epoch` and `metric.epoch` metrics appear as `metric.epoch` and
 `metric.metric.epoch`. This rule applies across rows and projects. Other names
 such as `loss` and `metric.loss` stay unchanged.
 
+History and epoch exports skip damaged entries and keep subsequent valid rows.
+Epoch indices must be nonnegative whole numbers. Older values such as `"2"`
+and `2.0` are read as `2`. Reading or exporting leaves the log untouched.
+Resuming rewrites it with valid rows through the saved checkpoint.
+
 Keep each run folder named after its `run_id`. History skips a mismatched
 record so a copied folder cannot read another run's epochs or redirect updates.
 The files stay on disk for recovery.

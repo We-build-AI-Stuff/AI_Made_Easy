@@ -179,3 +179,47 @@ def test_append_after_interruption_starts_a_fresh_line(tmp_path, tail, epochs):
     assert [e["epoch"] for e in history.epochs(run.run_id)] == epochs
     assert history.get(run.run_id).epochs_done == len(epochs)
     assert history.get(run.run_id).best_metrics == {"loss": 1.0}
+
+
+@pytest.mark.parametrize("invalid", ["null", "true", "false", "-1", "1.5", "{}", "[]",
+                                    '"oops"', '"1.5"', "NaN", "Infinity"])
+def test_resume_ignores_invalid_epoch_numbers(tmp_path, invalid):
+    from ai_made_easy.core.runs.export import epoch_rows
+
+    history = RunHistory(tmp_path / "runs")
+    run = history.create({}, data_fingerprint="")
+    log = history.path(run.run_id) / "epochs.jsonl"
+    log.write_text(
+        '{"epoch":0}\n{"epoch":"1","metrics":{"loss":0.5}}\n'
+        '{"metrics":{"loss":0.01}}\n'
+        f'{{"epoch":{invalid},"metrics":{{"loss":0.02}}}}\n'
+        '{"epoch":2.0,"metrics":{"loss":0.4}}\n{"epoch":3,"metrics":{"loss":0.1}}\n',
+        encoding="utf-8",
+    )
+    original = log.read_bytes()
+    assert [row["epoch"] for row in epoch_rows(history)] == [0, 1, 2, 3]
+    assert log.read_bytes() == original
+    history.keep_epochs(run.run_id, 2)
+    assert [row["epoch"] for row in history.epochs(run.run_id)] == [0, 1, 2]
+    record = history.get(run.run_id)
+    assert record.epochs_done == 3
+    assert record.best_metrics == {"loss": 0.4}
+
+
+def test_append_and_recount_agree_on_damaged_events(tmp_path):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    for event in [{"epoch": 1, "metrics": {"loss": 0.8}},
+                  {"epoch": True, "metrics": {"loss": 0.01}},
+                  {"epoch": 2, "metrics": []},
+                  {"epoch": "3", "metrics": {"loss": 0.6}}]:
+        history.append_epoch(run.run_id, event)
+    assert history.get(run.run_id).epochs_done == 2
+    assert history.get(run.run_id).best_metrics == {"loss": 0.6}
+    log = history.path(run.run_id) / "epochs.jsonl"
+    with log.open("ab") as stream:
+        stream.write(b'{"epoch":-1,"metrics":{"loss":0.001}}')
+    history.append_epoch(run.run_id, {"epoch": 4})
+    assert [row["epoch"] for row in history.epochs(run.run_id)] == [1, 3, 4]
+    assert history.get(run.run_id).epochs_done == 3
+    assert history.get(run.run_id).best_metrics == {"loss": 0.6}

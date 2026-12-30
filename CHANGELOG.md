@@ -8,6 +8,8 @@
   that first appear later in training.
 - Resuming a run now processes one epoch at a time and stages both history
   files before replacement to protect against interrupted writes.
+- Invalid epoch numbers no longer prevent resume or distort the best metrics.
+  History and exports keep valid epochs on both sides of a damaged entry.
 - Run history retries brief Windows file locks. A persistent write failure
   reports a failed run instead of leaving a sweep waiting indefinitely.
   Resume files remain available if the final summary cannot be saved.

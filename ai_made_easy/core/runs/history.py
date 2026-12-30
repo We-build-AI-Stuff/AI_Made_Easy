@@ -89,6 +89,26 @@ def graph_params(graph_dict: dict) -> dict[str, Any]:
     return out
 
 
+def epoch_number(value: object) -> int | None:
+    """Accept whole epoch numbers, including zero-based logs and legacy numeric strings."""
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _event_epoch(event: object) -> int | None:
+    if not isinstance(event, dict):
+        return None
+    if event.get("metrics") is not None and not isinstance(event["metrics"], dict):
+        return None
+    return epoch_number(event.get("epoch"))
+
+
 def new_run_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
 
@@ -211,7 +231,9 @@ class RunHistory:
                     event = json.loads(line.decode("utf-8"))
                 except ValueError:
                     continue
-                if isinstance(event, dict) and isinstance(event.get("metrics") or {}, dict):
+                epoch = _event_epoch(event)
+                if epoch is not None:
+                    event["epoch"] = epoch
                     yield event
 
     # ------------------------------------------------------------- write
@@ -264,7 +286,7 @@ class RunHistory:
                 record.epochs_done, record.best_metrics = 0, {}
                 for saved in self.iter_epochs(run_id):
                     self._count_epoch(record, saved)
-            else:
+            elif _event_epoch(event) is not None:
                 self._count_epoch(record, event)
             self.save(record)
 
@@ -335,7 +357,7 @@ class RunHistory:
                 staged_summary = Path(scratch) / "run.json"
                 with staged_log.open("w", encoding="utf-8") as stream:
                     for event in self.iter_epochs(run_id):
-                        if int(event.get("epoch") or 0) <= last:
+                        if event["epoch"] <= last:
                             stream.write(json.dumps(event) + "\n")
                             self._count_epoch(record, event)
                 # Finish both writes before replacing either history file.

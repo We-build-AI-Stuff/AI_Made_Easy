@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 
 from ai_made_easy.core.graph import Graph
-from ai_made_easy.core.runs.history import RESUME_FILES
+from ai_made_easy.core.runs.history import RESUME_FILES, epoch_number
 
 RESUMABLE = ("stopped", "failed", "interrupted")
 INFO, SCRIPT = "resume.json", "resume_run.py"
@@ -50,15 +50,8 @@ def saved_epoch(mgr, run_id: str) -> int | None:  # noqa: ANN001
         info = json.loads((folder / INFO).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    epoch = info.get("epoch") if isinstance(info, dict) else None
-    if isinstance(epoch, str) and epoch.isdecimal():
-        try:
-            epoch = int(epoch)
-        except ValueError:
-            return None
-    if isinstance(epoch, float) and epoch.is_integer():
-        epoch = int(epoch)
-    if type(epoch) is not int or epoch < 1:
+    epoch = epoch_number(info.get("epoch")) if isinstance(info, dict) else None
+    if epoch is None or epoch < 1:
         return None
     return epoch if any((folder / name).is_file() for name in WEIGHTS) else None
 
