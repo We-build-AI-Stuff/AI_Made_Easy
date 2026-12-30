@@ -628,3 +628,45 @@ def test_the_gpu_check_stops_a_run_that_takes_too_long(monkeypatch, isolated_hom
     assert stopped == ["r1"]
     assert results["ddp_float16"]["ok"] is False
     assert "did not finish within 5s; stopped" in results["ddp_float16"]["why"]
+
+
+def test_local_launch_reaps_worker_when_pid_cannot_be_saved(manager, monkeypatch):
+    update = manager.history.update
+
+    def reject_pid(run_id, **fields):
+        if "pid" in fields:
+            raise PermissionError("cannot save worker PID")
+        return update(run_id, **fields)
+
+    def write(folder):
+        script = folder / "stage.py"
+        script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+        return script
+
+    monkeypatch.setattr(manager.history, "update", reject_pid)
+    run_id = manager.start_stage(Graph.from_dict(tiny_classifier_dict()), write, framework="keras")
+    run = manager.get(run_id)
+    proc = run.process
+    try:
+        assert manager.status(run_id)["state"] == "failed"
+        assert "cannot save worker PID" in manager.history.get(run_id).error
+        assert proc.poll() is not None
+        assert proc.stdout.closed and proc.stderr.closed
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def test_failed_running_status_write_leaves_no_live_run(manager, monkeypatch):
+    def reject_status(run_id, **fields):
+        assert fields["status"] == "running"
+        raise PermissionError("cannot mark running")
+
+    monkeypatch.setattr(manager.history, "update", reject_status)
+    with pytest.raises(PermissionError, match="cannot mark running"):
+        manager.start_stage(Graph.from_dict(tiny_classifier_dict()), lambda folder: folder / "stage.py")
+    record, = manager.history.list()
+    assert not manager.is_live(record.run_id)

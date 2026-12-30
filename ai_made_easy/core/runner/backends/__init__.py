@@ -120,7 +120,14 @@ class LocalBackend(Backend):
             encoding="utf-8", errors="replace", bufsize=1)
         run.process = proc
         if run.history is not None:
-            run.history.update(run.run_id, pid=proc.pid)
+            try:
+                run.history.update(run.run_id, pid=proc.pid)
+            except Exception:
+                # No output reader owns this child yet. Stop it before the
+                # manager reports a launch failure and the user can retry.
+                with proc:
+                    self.stop(run)
+                raise
 
         def pump_stderr() -> None:
             assert proc.stderr is not None

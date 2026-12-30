@@ -291,12 +291,12 @@ class RunManager:
         run.bundle = bundle
         run.graph = graph
         self._prune()
-        self._runs[record.run_id] = run
-        run.state = "running"
         self.history.update(record.run_id, status="running",
                             backend="" if run.backend.kind == "local" else run.backend.spec)
-        self._track(run, graph)
+        run.state = "running"
+        self._runs[record.run_id] = run
         try:
+            self._track(run, graph)
             run.backend.launch(run, self.python or python_executable())
         except Exception as exc:
             run.record({"type": "error", "traceback": str(exc)})

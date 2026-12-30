@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- If recording a local worker's process ID fails, the app stops that worker
+  before reporting the failure. Retrying no longer runs two copies.
 - Local Keras training and the learning-rate finder use PyTorch when the
   default TensorFlow backend is missing and PyTorch is installed. Set
   `KERAS_BACKEND` to select a backend explicitly. Runs record the choice
