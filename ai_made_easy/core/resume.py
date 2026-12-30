@@ -50,8 +50,17 @@ def saved_epoch(mgr, run_id: str) -> int | None:  # noqa: ANN001
         info = json.loads((folder / INFO).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    saved = any((folder / name).is_file() for name in WEIGHTS)
-    return int(info["epoch"]) if saved and "epoch" in info else None
+    epoch = info.get("epoch") if isinstance(info, dict) else None
+    if isinstance(epoch, str) and epoch.isdecimal():
+        try:
+            epoch = int(epoch)
+        except ValueError:
+            return None
+    if isinstance(epoch, float) and epoch.is_integer():
+        epoch = int(epoch)
+    if type(epoch) is not int or epoch < 1:
+        return None
+    return epoch if any((folder / name).is_file() for name in WEIGHTS) else None
 
 
 def _training_script(folder: Path) -> Path:
@@ -117,7 +126,10 @@ def start(mgr, run_id: str) -> int:  # noqa: ANN001
     folder = mgr.history.path(run_id)
     training = _training_script(folder)
     script = folder / SCRIPT
-    script.write_text(_WRAPPER.format(script=training.name), encoding="utf-8")
+    try:
+        script.write_text(_WRAPPER.format(script=training.name), encoding="utf-8")
+    except OSError as exc:
+        raise ResumeError(f"Could not write the resume script for {run_id}: {exc}") from exc
     graph = Graph.from_dict(record.graph)
     backend = _backend(record)
     bundle = None
@@ -129,6 +141,9 @@ def start(mgr, run_id: str) -> int:  # noqa: ANN001
             raise ResumeError(f"the saved state is {bundle.size() / 1e6:.0f} MB: a {backend.kind} "
                               f"run carries at most {MAX_EMBEDDED_BYTES / 1e6:.0f} MB inside "
                               "its one file")
-    mgr.history.keep_epochs(run_id, epoch)
+    try:
+        mgr.history.keep_epochs(run_id, epoch)
+    except (OSError, ValueError, TypeError, OverflowError) as exc:
+        raise ResumeError(f"Could not prepare history for {run_id}: {exc}") from exc
     mgr.relaunch(run_id, script, graph, backend=backend, bundle=bundle)
     return epoch

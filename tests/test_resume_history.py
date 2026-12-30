@@ -1,0 +1,163 @@
+"""Resume must not destroy a saved history when the disk fills up."""
+from pathlib import Path
+
+import pytest
+
+from ai_made_easy.core.runs.history import RunHistory
+
+
+@pytest.mark.parametrize("filename", ["epochs.jsonl", "run.json"])
+def test_resume_write_failure_preserves_log_and_summary(tmp_path, monkeypatch, filename):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    folder = history.path(run.run_id)
+    for epoch in range(1, 4):
+        history.append_epoch(run.run_id, {"epoch": epoch, "metrics": {"loss": 1 / epoch}})
+    original = {file.name: file.read_bytes() for file in folder.iterdir()}
+    real_open = Path.open
+
+    def interrupt(path, mode="r", *args, **kwargs):
+        if "w" in mode and (path.name == filename or
+                            (filename == "run.json" and path.name == "run.tmp")):
+            with real_open(path, "wb") as stream:
+                stream.write(b"partial")
+            raise OSError("disk full")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", interrupt)
+    with pytest.raises(OSError, match="disk full"):
+        history.keep_epochs(run.run_id, 2)
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == original
+
+
+@pytest.mark.parametrize("filename", ["epochs.jsonl", "run.json"])
+def test_resume_replacement_failure_restores_history(tmp_path, monkeypatch, filename):
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.append_epoch(run.run_id, {"epoch": 1, "metrics": {"score": 0.75}})
+    folder = history.path(run.run_id)
+    original = {file.name: file.read_bytes() for file in folder.iterdir()}
+    replace = export._replace_export
+
+    def fail(staged, target):
+        if target.name == filename:
+            raise PermissionError("destination busy")
+        replace(staged, target)
+
+    monkeypatch.setattr(export, "_replace_export", fail)
+    with pytest.raises(PermissionError, match="destination busy"):
+        history.keep_epochs(run.run_id, 0)
+    assert {file.name: file.read_bytes() for file in folder.iterdir()} == original
+
+
+def test_resume_replays_metrics_in_one_pass(tmp_path, monkeypatch):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    folder = history.path(run.run_id)
+    log = folder / "epochs.jsonl"
+    log.write_bytes(b'{"epoch":1,"metrics":{"score":0.2,"loss":0.7,"lr":0.01}}\n'
+                    b'{"epoch":bad}\n'
+                    b'{"epoch":2,"metrics":{"score":0.5,"loss":0.9}}\n'
+                    b'{"epoch":3,"metrics":{"score":0.8,"loss":0.1}}\n')
+    original = history.iter_epochs
+    calls = []
+
+    def events(run_id):
+        calls.append(run_id)
+        yield from original(run_id)
+
+    monkeypatch.setattr(history, "iter_epochs", events)
+    history.keep_epochs(run.run_id, 2)
+    assert calls == [run.run_id]
+    record = history.get(run.run_id)
+    assert record.epochs_done == 2
+    assert record.best_metrics == {"score": 0.5, "loss": 0.7}
+    assert [row["epoch"] for row in original(run.run_id)] == [1, 2]
+
+
+def test_resume_keeps_a_recovery_copy_when_rollback_fails(tmp_path, monkeypatch):
+    from ai_made_easy.core.runs import export
+
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.append_epoch(run.run_id, {"epoch": 1})
+    folder = history.path(run.run_id)
+    summary = (folder / "run.json").read_bytes()
+    log = (folder / "epochs.jsonl").read_bytes()
+    replace = export._replace_export
+
+    def fail(staged, target):
+        if staged.name != "run.json":
+            raise PermissionError("destination busy")
+        replace(staged, target)
+
+    monkeypatch.setattr(export, "_replace_export", fail)
+    with pytest.raises(OSError, match="Previous record saved at") as error:
+        history.keep_epochs(run.run_id, 0)
+    recovery, = folder.glob(".recovery-*/run.json")
+    assert str(recovery) in str(error.value)
+    assert recovery.read_bytes() == summary
+    assert (folder / "epochs.jsonl").read_bytes() == log
+
+
+def test_resume_respects_read_only_log(tmp_path):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.append_epoch(run.run_id, {"epoch": 1})
+    log = history.path(run.run_id) / "epochs.jsonl"
+    log.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError):
+            history.keep_epochs(run.run_id, 0)
+        assert history.get(run.run_id).epochs_done == 1
+        assert history.epochs(run.run_id) == [{"epoch": 1}]
+    finally:
+        log.chmod(0o600)
+
+
+@pytest.mark.parametrize("metadata", ["null", "[]", '{"epoch":null}', '{"epoch":true}',
+                                      '{"epoch":-1}', '{"epoch":0}', '{"epoch":1.5}',
+                                      '{"epoch":"oops"}'])
+def test_invalid_checkpoint_metadata_cannot_trim_history(tmp_path, metadata):
+    from types import SimpleNamespace
+
+    from ai_made_easy.core import resume
+
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.update(run.run_id, status="stopped")
+    history.append_epoch(run.run_id, {"epoch": 1})
+    folder = history.path(run.run_id)
+    (folder / "model_train_pytorch.py").touch()
+    (folder / "resume.pt").write_bytes(b"state")
+    (folder / "resume.json").write_text(metadata, encoding="utf-8")
+    manager = SimpleNamespace(history=history, is_live=lambda run_id: False)
+    with pytest.raises(resume.ResumeError, match="no epoch"):
+        resume.start(manager, run.run_id)
+    assert history.epochs(run.run_id) == [{"epoch": 1}]
+    assert not (folder / resume.SCRIPT).exists()
+
+
+def test_resume_reports_history_failure_before_relaunch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_made_easy.core import resume
+
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    history.update(run.run_id, status="stopped")
+    folder = history.path(run.run_id)
+    (folder / "model_train_pytorch.py").touch()
+    (folder / "resume.pt").write_bytes(b"state")
+    (folder / "resume.json").write_text('{"epoch":"2"}', encoding="utf-8")
+
+    def fail(run_id, epoch):
+        assert epoch == 2
+        raise OSError("disk full")
+
+    monkeypatch.setattr(history, "keep_epochs", fail)
+    manager = SimpleNamespace(history=history, is_live=lambda run_id: False)
+    with pytest.raises(resume.ResumeError, match="prepare history.*disk full"):
+        resume.start(manager, run.run_id)

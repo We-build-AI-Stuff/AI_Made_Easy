@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -235,14 +236,18 @@ class RunHistory:
             record = self.get(run_id)
             with open(self.path(run_id) / "epochs.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event) + "\n")
-            record.epochs_done += 1
-            for key, value in (event.get("metrics") or {}).items():
-                if not isinstance(value, (int, float)) or key == "lr":
-                    continue
-                best = record.best_metrics.get(key)
-                if best is None or (value < best if lower_is_better(key) else value > best):
-                    record.best_metrics[key] = float(value)
+            self._count_epoch(record, event)
             self.save(record)
+
+    @staticmethod
+    def _count_epoch(record: RunRecord, event: dict) -> None:
+        record.epochs_done += 1
+        for key, value in (event.get("metrics") or {}).items():
+            if not isinstance(value, (int, float)) or key == "lr":
+                continue
+            best = record.best_metrics.get(key)
+            if best is None or (value < best if lower_is_better(key) else value > best):
+                record.best_metrics[key] = float(value)
 
     def finalize(self, run_id: str, status: str, returncode: int | None = None,
                  error: str = "") -> RunRecord:
@@ -278,20 +283,47 @@ class RunHistory:
     def keep_epochs(self, run_id: str, last: int) -> None:
         """Keep the epochs up to ``last`` (a resumed run continues after it): later ones
         are forgotten, and the epoch count and best metrics recomputed."""
+        from ai_made_easy.core.runs.export import _replace_export
+
         with self._lock:
             record = self.get(run_id)
-            kept = [e for e in self.iter_epochs(run_id) if int(e.get("epoch") or 0) <= last]
-            file = self.path(run_id) / "epochs.jsonl"
-            file.write_text("".join(json.dumps(e) + "\n" for e in kept), encoding="utf-8")
-            record.epochs_done, record.best_metrics = len(kept), {}
-            for event in kept:
-                for key, value in (event.get("metrics") or {}).items():
-                    if not isinstance(value, (int, float)) or key == "lr":
-                        continue
-                    best = record.best_metrics.get(key)
-                    if best is None or (value < best if lower_is_better(key) else value > best):
-                        record.best_metrics[key] = float(value)
-            self.save(record)
+            folder = self.path(run_id)
+            log = (folder / "epochs.jsonl").resolve()
+            summary = (folder / "run.json").resolve()
+            if log == summary:
+                raise ValueError("the epoch log and run record must be separate files")
+            for target in (log, summary):
+                if target.exists():
+                    if not target.stat().st_mode & 0o222:
+                        raise PermissionError(f"read-only run history: {target}")
+                    os.close(os.open(target, os.O_WRONLY))
+            record.epochs_done, record.best_metrics = 0, {}
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".resume-") as scratch:
+                staged_log = Path(scratch) / "epochs.jsonl"
+                staged_summary = Path(scratch) / "run.json"
+                with staged_log.open("w", encoding="utf-8") as stream:
+                    for event in self.iter_epochs(run_id):
+                        if int(event.get("epoch") or 0) <= last:
+                            stream.write(json.dumps(event) + "\n")
+                            self._count_epoch(record, event)
+                # Finish both writes before replacing either history file.
+                staged_summary.write_text(json.dumps(asdict(record), indent=1, default=str),
+                                          encoding="utf-8")
+                # Back up the small record instead of duplicating the full log.
+                original = Path(scratch) / "original.json"
+                shutil.copyfile(summary, original)
+                _replace_export(staged_summary, summary)
+                try:
+                    _replace_export(staged_log, log)
+                except OSError:
+                    try:
+                        _replace_export(original, summary)
+                    except OSError as exc:
+                        recovery = Path(tempfile.mkdtemp(dir=folder, prefix=".recovery-")) / "run.json"
+                        original.replace(recovery)
+                        raise OSError(f"Could not restore {summary}. Previous record saved at "
+                                      f"{recovery}") from exc
+                    raise
 
     def reset_epochs(self, run_id: str) -> None:
         """Forget recorded epochs (before replaying a remote run's events again)."""

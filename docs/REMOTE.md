@@ -230,6 +230,16 @@ state comes back only with the kernel's outputs, so a kernel stopped from the ap
 resume. Kaggle and Colab runs carry at most 20 MB inside their one file, saved state
 included.
 
+The saved epoch must be a positive whole number. If the checkpoint metadata
+is missing or invalid, training stays stopped and the log remains intact.
+Before restarting, the app keeps events up to the saved epoch and recomputes
+the best metrics. Allow free space for the retained events and two copies of
+the run record. Both writes finish before the saved files change. If replacing
+the epoch log fails, the app restores the previous record. If restoration also
+fails, the error identifies a recovery copy. Stop training and restore that
+copy as `run.json` before retrying. Each replacement is atomic on its own.
+An abrupt power loss between the two replacements can leave the files out of sync.
+
 ## Sweeps, pipelines and agents
 
 - **Sweeps:** trials train on the chosen backend (`aime sweep … --on gpu-box`, or the
