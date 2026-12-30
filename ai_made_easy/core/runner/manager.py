@@ -164,6 +164,19 @@ class TrainingRun:
                 self.history.finalize(self.run_id, "stopped", code)
             self._finish_tracking()
             return
+        if code in (0xC000001D, 0xC000001D - 2**32) and not self.error:
+            # A native fault bypasses Python's exception handler. The final log
+            # lines usually point at the launcher, far below the active frame.
+            message = f"exit code {code}, Windows 0xC000001D: illegal instruction in native code"
+            with self._lock:
+                lines = list(self.logs)
+            for i in range(len(lines) - 1, -1, -1):
+                if lines[i].startswith("Current thread ") and i + 1 < len(lines):
+                    frame = lines[i + 1].strip()
+                    if frame.startswith('File "'):
+                        message += f" at {frame}"
+                    break
+            self.record({"type": "error", "traceback": message})
         self.record({"type": "done", "returncode": code if code else 1})
 
     def _finish_tracking(self) -> None:

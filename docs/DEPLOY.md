@@ -11,6 +11,30 @@ aime deploy <run id> -o server --formats suggested  # + what the budget device r
 cd server && docker build -t my-model . && docker run -p 8000:8000 my-model
 ```
 
+## Diagnosing CPU quantization failures
+
+Generated PyTorch scripts use an available int8 backend. On Windows, they
+prefer QNNPACK when installed. A build offering only oneDNN can select it even
+if the current engine is unset. If no usable engine is available, the script
+reports that explicitly.
+
+If a Windows worker exits with `0xC000001D`, enable `PYTHONFAULTHANDLER=1`
+before launching the app. When Python prints the active thread's stack, the
+run history includes its first frame. This identifies where Python entered
+native code. It does not identify the specific CPU instruction that failed.
+Record the CPU model and the following details when reporting the problem.
+
+```sh
+python -c "import torch; print(torch.__version__, torch.backends.cpu.get_cpu_capability(), torch.backends.quantized.supported_engines, torch.backends.quantized.engine)"
+```
+
+Windows CI checks dynamic and static int8 linear layers in a separate process
+on oneDNN runners. If the process exits with an illegal instruction, CI tries
+the same inputs with [oneDNN CPU dispatch](https://uxlfoundation.github.io/oneDNN/v3.9/dev_guide_cpu_dispatcher_control.html)
+limited to AVX2. Only a successful retry sets that limit for the remaining
+job steps. Existing CPU limits are preserved. The regular tests still run.
+The application does not change the user's CPU settings.
+
 ## Where a model can go
 
 | Where | How | Sign-in |

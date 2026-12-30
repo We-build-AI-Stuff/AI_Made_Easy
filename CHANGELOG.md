@@ -15,6 +15,9 @@
 - Generated logistic regression scripts and searches handle scikit-learn 1.10,
   including AutoML linear baselines. Passive-aggressive models use SGD on newer
   versions and keep the original strength and search settings.
+- Generated PyTorch scripts can select oneDNN when it is the only available
+  int8 backend. Windows illegal-instruction errors include the active Python
+  frame when the worker provides it.
 - Failed pipelines report the stage ID and reason in the saved record and
   completion event. A deliberate stop still reports a stopped run.
 - Pipeline resume checks the saved training script, weights and preprocessing files

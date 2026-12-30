@@ -184,3 +184,36 @@ def test_deterministic_runs_reproduce_exactly(tmp_path, framework):
     assert ra.status == rb.status == "finished", (ra.error, rb.error)
     assert [e["metrics"] for e in mgr.history.epochs(a)] == \
         [e["metrics"] for e in mgr.history.epochs(b)]
+
+
+@pytest.mark.parametrize("code", [0xC000001D, 0xC000001D - 2**32])
+def test_native_failure_keeps_active_frame_in_history(tmp_path, code):
+    from ai_made_easy.core.runner.manager import TrainingRun
+
+    history = RunHistory(tmp_path)
+    record = history.create({}, data_fingerprint="")
+    folder = history.path(record.run_id)
+    run = TrainingRun(record.run_id, folder / "stage.py", folder, history)
+    for line in ["Windows fatal exception: illegal instruction",
+                 "Thread 0x1234 (most recent call first):",
+                 '  File "idle.py", line 9 in wait',
+                 "Current thread 0x2345 (most recent call first):",
+                 '  File "ops.py", line 42 in forward',
+                 *['  File "runner.py", line 13 in main'] * 16]:
+        run.record({"type": "log", "line": line, "stream": "stderr"})
+    run.process_exited(code)
+    failed = history.get(record.run_id)
+    assert failed.status == "failed" and failed.returncode == code
+    assert failed.error == run.status()["error"]
+    assert "0xC000001D" in failed.error and "illegal instruction" in failed.error
+    assert "ops.py" in failed.error and "forward" in failed.error
+    assert "idle.py" not in failed.error and "runner.py" not in failed.error
+
+
+def test_native_failure_keeps_existing_python_error(tmp_path):
+    from ai_made_easy.core.runner.manager import TrainingRun
+
+    run = TrainingRun("test", tmp_path / "stage.py", tmp_path)
+    run.record({"type": "error", "traceback": "specific worker error"})
+    run.process_exited(0xC000001D)
+    assert run.status()["error"] == "specific worker error"
