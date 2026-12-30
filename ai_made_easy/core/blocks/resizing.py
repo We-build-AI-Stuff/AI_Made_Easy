@@ -126,6 +126,20 @@ def _keras_up(rank: int):
                       "bicubic": "bicubic"}[mode]
             return (f"layers.UpSampling2D(size={f}, interpolation=\"{interp}\")"
                     f"({c['i0']})")
+        if rank == 1 and mode == "linear":
+            channels, length = c["input_shape"]
+            x = f"layers.Reshape(({length}, 1, {channels}))({c['i0']})"
+            x = f'layers.UpSampling2D(size=({f}, 1), interpolation="bilinear")({x})'
+            return f"layers.Reshape(({length * f}, {channels}))({x})"
+        if rank == 3 and mode == "trilinear":
+            # First resize depth and height, treating each width position as
+            # separate channels. Then resize width independently in each row.
+            channels, depth, height, width = c["input_shape"]
+            x = f"layers.Reshape(({depth}, {height}, {width * channels}))({c['i0']})"
+            x = f'layers.UpSampling2D(size={f}, interpolation="bilinear")({x})'
+            x = f"layers.Reshape(({depth * height * f * f}, {width}, {channels}))({x})"
+            x = f'layers.UpSampling2D(size=(1, {f}), interpolation="bilinear")({x})'
+            return f"layers.Reshape(({depth * f}, {height * f}, {width * f}, {channels}))({x})"
         if mode != "nearest":
             raise KerasUnsupported(f"{mode} interpolation in {rank}-D")
         return f"layers.UpSampling{rank}D(size={f})({c['i0']})"

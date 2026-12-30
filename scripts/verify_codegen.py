@@ -52,6 +52,7 @@ VARIANTS: dict[str, list[dict]] = {
     "core.softmax": [{"dim": 0}],
     "core.upsample2d": [{"mode": "bilinear"}, {"mode": "bicubic", "scale_factor": 3}],
     "core.upsample1d": [{"mode": "linear"}],
+    "core.upsample3d": [{"mode": "trilinear"}],
     "core.reduce": [{"op": "sum", "dim": 0, "keepdim": True}, {"op": "std"},
                     {"op": "max", "dim": 0}],
     "core.slice": [{"dim": -1, "start": 2, "end": -2}],

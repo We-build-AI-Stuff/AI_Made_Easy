@@ -54,3 +54,43 @@ def test_keras_runtime_shape(case):
         assert "no Keras equivalent" in str(exc)
         return
     assert got == want
+
+
+@pytest.mark.parametrize("block,shape,params", [
+    ("core.upsample1d", [2, 5], {"mode": "linear", "scale_factor": 3}),
+    ("core.upsample1d", [3, 1], {"mode": "linear", "scale_factor": 2}),
+    ("core.upsample3d", [2, 3, 4, 5], {"mode": "trilinear", "scale_factor": 2}),
+    ("core.upsample3d", [1, 2, 1, 3], {"mode": "trilinear", "scale_factor": 3}),
+    ("core.adaptive_avgpool1d", [2, 7], {"output_size": 3}),
+    ("core.adaptive_maxpool1d", [2, 7], {"output_size": 3}),
+    ("core.adaptive_avgpool2d", [4, 15, 15], {"output_size": 2}),
+    ("core.adaptive_avgpool2d", [2, 16, 12], {"output_size": 3}),
+    ("core.adaptive_maxpool2d", [3, 9, 10], {"output_size": 3}),
+    ("core.adaptive_avgpool3d", [2, 4, 5, 7], {"output_size": 2}),
+    ("core.adaptive_maxpool3d", [2, 4, 5, 7], {"output_size": 2}),
+])
+def test_keras_spatial_values_match_pytorch(block, shape, params, tmp_path):
+    """Check interpolation and overlapping pool boundaries on distinct channels."""
+    import numpy as np
+    from verify_codegen import _graph_for
+
+    from ai_made_easy.core.codegen import class_name_for, generate
+
+    torch = pytest.importorskip("torch")
+    keras = pytest.importorskip("keras")
+    graph = _graph_for(block, shape, params)
+    data = np.random.default_rng(7).normal(size=(2, *shape)).astype("float32")
+    pt = {"__name__": "generated_pt"}
+    kt = {"__name__": "generated_keras"}
+    exec(generate(graph, "pytorch"), pt)
+    exec(generate(graph, "keras"), kt)
+    with torch.no_grad():
+        expected = pt[class_name_for(graph.name)]()(torch.from_numpy(data)).numpy()
+        model = kt["build_model"]()
+        x = np.moveaxis(data, 1, -1)
+        expected = np.moveaxis(expected, 1, -1)
+        path = tmp_path / "spatial.keras"
+        model.save(path)
+        for candidate in (model, keras.models.load_model(path)):
+            got = keras.ops.convert_to_numpy(candidate(x))
+            np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)

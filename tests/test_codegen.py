@@ -139,16 +139,17 @@ def test_keras_functional_syntax_all_models():
     assert "filters=16" in keras_code
 
 
-def test_keras_unsupported_block_raises():
+@pytest.mark.parametrize("shape", ["4, 14, 15", "4, 1, 6"])
+def test_keras_unsupported_block_raises(shape):
     g = build(
-        ("in", "core.input", {"shape": "4, 15, 15"}),
-        ("a1", "core.adaptive_avgpool2d", {"output_size": 2}),
+        ("in", "core.input", {"shape": shape}),
+        ("a1", "core.adaptive_avgpool2d", {"output_size": 3}),
         ("out", "core.output", {}),
     )
     wire(g, ("in", "a1"), ("a1", "out"))
     assert g.validate() == []
     generate(g, "pytorch")  # a Keras gap never blocks PyTorch
-    with pytest.raises(CodegenError, match="no Keras equivalent.*not divisible"):
+    with pytest.raises(CodegenError, match="no Keras equivalent.*nonuniform"):
         generate(g, "keras")
 
 
