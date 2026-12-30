@@ -234,9 +234,21 @@ class RunHistory:
     def append_epoch(self, run_id: str, event: dict) -> None:
         with self._lock:
             record = self.get(run_id)
-            with open(self.path(run_id) / "epochs.jsonl", "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(event) + "\n")
-            self._count_epoch(record, event)
+            line = (json.dumps(event) + os.linesep).encode("utf-8")
+            with (self.path(run_id) / "epochs.jsonl").open("a+b") as fh:
+                # A crash can leave a complete or torn event without a newline.
+                # Inspect only the last byte on the normal append path.
+                repair = False
+                if fh.seek(0, os.SEEK_END):
+                    fh.seek(-1, os.SEEK_END)
+                    repair = fh.read(1) != b"\n"
+                fh.write(b"\n" + line if repair else line)
+            if repair:
+                record.epochs_done, record.best_metrics = 0, {}
+                for saved in self.iter_epochs(run_id):
+                    self._count_epoch(record, saved)
+            else:
+                self._count_epoch(record, event)
             self.save(record)
 
     @staticmethod

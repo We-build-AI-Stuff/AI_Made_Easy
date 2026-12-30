@@ -232,6 +232,8 @@ included.
 
 The saved epoch must be a positive whole number. If the checkpoint metadata
 is missing or invalid, training stays stopped and the log remains intact.
+If a log ends without a newline, the next append starts a fresh line and
+recomputes the summary from readable events. Any incomplete bytes stay on disk.
 Before restarting, the app keeps events up to the saved epoch and recomputes
 the best metrics. Allow free space for the retained events and two copies of
 the run record. Both writes finish before the saved files change. If replacing

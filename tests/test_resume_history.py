@@ -161,3 +161,21 @@ def test_resume_reports_history_failure_before_relaunch(tmp_path, monkeypatch):
     manager = SimpleNamespace(history=history, is_live=lambda run_id: False)
     with pytest.raises(resume.ResumeError, match="prepare history.*disk full"):
         resume.start(manager, run.run_id)
+
+
+@pytest.mark.parametrize(("tail", "epochs"), [
+    (b'{"epoch":2}', [1, 2, 3]),
+    (b'{"epoch":2}\r', [1, 2, 3]),
+    (b'{"epoch":2,"note":"\xe2', [1, 3]),
+])
+def test_append_after_interruption_starts_a_fresh_line(tmp_path, tail, epochs):
+    history = RunHistory(tmp_path)
+    run = history.create({}, data_fingerprint="")
+    log = history.path(run.run_id) / "epochs.jsonl"
+    previous = b'{"epoch":1}\n' + tail
+    log.write_bytes(previous)
+    history.append_epoch(run.run_id, {"epoch": 3, "metrics": {"loss": 1.0}})
+    assert log.read_bytes().startswith(previous)
+    assert [e["epoch"] for e in history.epochs(run.run_id)] == epochs
+    assert history.get(run.run_id).epochs_done == len(epochs)
+    assert history.get(run.run_id).best_metrics == {"loss": 1.0}
