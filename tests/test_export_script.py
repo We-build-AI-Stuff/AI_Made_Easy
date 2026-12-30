@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
 import pytest
 
+from ai_made_easy.core import _export_files
 from ai_made_easy.core.deploy.templates import EXPORT_SCRIPT
 
 
 @pytest.mark.parametrize("exit_code", [0, 7, "missing", None])
 def test_tensorflow_retry_reports_current_result(tmp_path, exit_code):
+    shutil.copy2(_export_files.__file__, tmp_path / "_export_files.py")
     (tmp_path / "export_formats.py").write_text(
         EXPORT_SCRIPT.format(framework="keras", kind="tensor", formats=()), encoding="utf-8")
     (tmp_path / "keras.py").write_text(

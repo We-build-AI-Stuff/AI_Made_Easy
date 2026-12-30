@@ -109,7 +109,7 @@ def test_windows_export_protects_original_on_move_failure(tmp_path, monkeypatch,
     import ctypes
     from types import SimpleNamespace
 
-    from ai_made_easy.core.runs.export import _windows_replace
+    from ai_made_easy.core._export_files import _windows_replace
 
     out, staged = tmp_path / "saved.csv", tmp_path / "staged"
     out.write_bytes(b"previous")

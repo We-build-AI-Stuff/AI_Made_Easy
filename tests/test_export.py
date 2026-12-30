@@ -507,3 +507,24 @@ def test_keras_onnx_without_runtime_requires_nonempty_file(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == [target]
     if payload:
         assert "install onnxruntime" in result["note"]
+
+
+@pytest.mark.parametrize("mode", [0o444, 0o600])
+def test_onnx_replacement_respects_existing_permissions(tmp_path, monkeypatch, mode):
+    class Model:
+        def export(self, path, **kwargs):
+            Path(path).write_bytes(b"new")
+
+    target = tmp_path / "model.onnx"
+    target.write_bytes(b"original")
+    target.chmod(mode)
+    exporter = ex.Exporter(Model(), "keras", ex.Samples("tensor", [], []), tmp_path)
+    monkeypatch.setattr(exporter, "_ort", lambda path: None)
+    try:
+        entry = exporter.run(["onnx"])["onnx"]
+        assert entry["ok"] is (mode == 0o600)
+        assert target.read_bytes() == (b"new" if entry["ok"] else b"original")
+        if os.name != "nt":
+            assert target.stat().st_mode & 0o777 == mode
+    finally:
+        target.chmod(0o600)

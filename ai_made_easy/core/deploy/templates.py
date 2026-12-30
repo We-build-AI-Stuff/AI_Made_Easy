@@ -195,6 +195,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(MODEL_DIR))
 import exporters  # noqa: E402
 import model_def  # noqa: E402
+from _export_files import replace_export, writable_target  # noqa: E402
 
 FRAMEWORK = {framework!r}
 KIND = {kind!r}
@@ -237,7 +238,7 @@ def save_report() -> None:
     with tempfile.TemporaryDirectory(dir=HERE, prefix=".report-") as folder:
         candidate = Path(folder) / REPORT.name
         candidate.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
-        candidate.replace(REPORT)
+        replace_export(candidate, writable_target(REPORT))
 
 
 def tensorflow_backend(formats: list) -> None:

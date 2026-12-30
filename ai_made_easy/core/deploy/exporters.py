@@ -483,7 +483,13 @@ class Exporter:
             if folder:
                 if any(item != path for item in Path(folder).iterdir()):
                     raise RuntimeError("cannot replace a single ONNX file with a multi-file model")
-                path = path.replace(self.out / path.name)
+                if __package__:
+                    from ai_made_easy.core._export_files import replace_export, writable_target
+                else:  # standalone serving package
+                    from _export_files import replace_export, writable_target
+                destination = self.out / path.name
+                replace_export(path, writable_target(destination))
+                path = destination
             entry["file"] = str(path)
             return path, entry
 

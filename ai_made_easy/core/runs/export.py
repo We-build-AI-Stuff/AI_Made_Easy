@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import csv
 import json
-import os
-import stat
-import sys
 import tempfile
-import uuid
 from pathlib import Path
 
+from ai_made_easy.core._export_files import replace_export as _replace_export
+from ai_made_easy.core._export_files import writable_target
 from ai_made_easy.core.runs.history import RunHistory
 
 FORMATS = ("csv", "parquet")
@@ -53,53 +51,6 @@ def epoch_rows(history: RunHistory, project: str | None = None) -> list[dict]:
     return rows
 
 
-def _windows_replace(staged: Path, target: Path) -> None:
-    import ctypes
-
-    # A backup protects the old file on errors 1176 and 1177. Keep it outside
-    # the staging directory so cleanup cannot remove it if recovery fails.
-    backup = target.with_name(f".aime-backup-{uuid.uuid4().hex}")
-    replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
-    if replace(str(target), str(staged), str(backup), 0, None, None):
-        backup.unlink(missing_ok=True)
-        return
-    error = ctypes.WinError(ctypes.get_last_error())
-    if backup.exists():
-        try:
-            backup.rename(target)  # Windows refuses to overwrite a concurrent writer.
-        except OSError as exc:
-            raise OSError(f"Could not restore {target}. Previous export saved at {backup}") from exc
-    raise error
-
-
-def _replace_export(staged: Path, target: Path) -> None:
-    """Keep existing access rules. Abort the replacement if copying them fails."""
-    if not target.exists():
-        staged.replace(target)
-        return
-    if sys.platform == "win32":
-        _windows_replace(staged, target)
-        return
-    info = target.stat()
-    if (info.st_uid, info.st_gid) != (staged.stat().st_uid, staged.stat().st_gid):
-        os.chown(staged, info.st_uid, info.st_gid)
-    staged.chmod(stat.S_IMODE(info.st_mode))
-    if sys.platform.startswith("linux"):
-        key = "system.posix_acl_access"
-        if key in os.listxattr(target):
-            os.setxattr(staged, key, os.getxattr(target, key))
-        elif key in os.listxattr(staged):
-            os.removexattr(staged, key)
-    elif sys.platform == "darwin":
-        import ctypes
-
-        copyfile = ctypes.CDLL(None, use_errno=True).copyfile
-        if copyfile(os.fsencode(target), os.fsencode(staged), None, 1):  # COPYFILE_ACL
-            err = ctypes.get_errno()
-            raise OSError(err, os.strerror(err))
-    staged.replace(target)
-
-
 def export_runs(history: RunHistory, out: str | Path, *, project: str | None = None,
                 fmt: str = "", epochs: bool = False) -> dict:
     out = Path(out).expanduser()
@@ -110,14 +61,7 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
     columns = list(dict.fromkeys(k for row in rows for k in row))
     out.parent.mkdir(parents=True, exist_ok=True)
     # Stage beside the destination so replacement stays on one filesystem.
-    target = out.resolve() if out.is_symlink() else out
-    if target.exists() and not target.is_file():
-        raise ValueError(f"expected a regular output file: {out}")
-    if target.exists():
-        # A rename checks the directory, so also check the file without truncating it.
-        if not target.stat().st_mode & 0o222:
-            raise PermissionError(f"read-only export destination: {target}")
-        os.close(os.open(target, os.O_WRONLY))
+    target = writable_target(out)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
         _write_table(staged, fmt, rows, columns)
