@@ -389,3 +389,24 @@ def test_desktop_changes_since_a_run(desk):
     ctx.canvas.delete_selected()
     ctx._diff_run(rec.run_id)
     assert ctx.last_diff["removed"] and "removed" in ctx.last_diff["summary"]
+
+
+def test_desktop_node_events_distinguish_add_undo_redo_and_delete(desk):
+    from ai_made_easy.ui.canvas.node_factory import node_type_for
+
+    ctx, _win, _app = desk
+    graph = ctx.canvas.node_graph
+    events = []
+    graph.node_created.connect(lambda node: events.append(("created", node)))
+    graph.nodes_deleted.connect(lambda ids: events.append(("deleted", ids)))
+    node = graph.create_node(node_type_for("core.relu"), selected=False)
+    assert events == [("created", node)]
+    graph.undo_stack().undo()
+    assert events[-1] == ("deleted", [node.id])
+    graph.undo_stack().redo()
+    assert events[-1] == ("created", node)
+    graph.delete_node(node)
+    assert events[-1] == ("deleted", [node.id])
+    graph.undo_stack().undo()
+    assert events[-1] == ("created", node)
+    assert len(events) == 5

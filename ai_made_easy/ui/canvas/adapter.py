@@ -12,7 +12,7 @@ import copy
 import re
 from pathlib import Path
 
-from OdenGraphQt import NodeGraph
+from OdenGraphQt import NodeGraph, NodeObject
 from OdenGraphQt.constants import MIME_TYPE, URN_SCHEME, PipeLayoutEnum
 from PySide6 import QtCore, QtGui
 
@@ -46,11 +46,34 @@ def block_mime_data(type_id: str) -> QtCore.QMimeData:
     return mime
 
 
+class _DeletionSignal:
+    """Route a misplaced creation event before Qt converts it to an empty list."""
+
+    def __init__(self, created: QtCore.SignalInstance, deleted: QtCore.SignalInstance) -> None:
+        self._created = created
+        self._deleted = deleted
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._deleted, name)
+
+    def emit(self, value: NodeObject | list[str]) -> None:
+        # OdenGraphQt's NodeAddedCmd.redo emits nodes_deleted(node). Ordinary
+        # deletes (and undoing an add) still carry a list of IDs.
+        if isinstance(value, NodeObject):
+            self._created.emit(value)
+        else:
+            self._deleted.emit(value)
+
+
 class _NodeGraph(NodeGraph):
     """OdenGraphQt's graph with linear-time unique names, and dropped files handed to
     ``on_files`` (upstream would try to open them as its own session files)."""
 
     on_files = None  # callable(list[str]); set by the app
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.nodes_deleted = _DeletionSignal(self.node_created, self.nodes_deleted)
 
     def _on_node_data_dropped(self, mimedata, pos):  # noqa: ANN001, ANN202
         if mimedata.hasUrls() and not mimedata.hasFormat(MIME_TYPE):
