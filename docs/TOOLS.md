@@ -149,12 +149,12 @@ blank cells for earlier rows. The CSV exporter buffers up to
 Allow room for both the temporary data and the new CSV. If reading or writing
 fails, the previous export stays in place.
 
-Parquet epoch exports write up to 4,096 rows at a time. Longer histories use a
+Parquet exports write up to 4,096 runs or epochs at a time. Longer histories use a
 temporary file beside the destination to discover all column names and types
 before writing the first row group. This keeps a late metric or an integer that
 later becomes a decimal consistent across the file. Allow space for the temporary
 rows and the new Parquet file. The extra disk I/O trades some speed for a lower
-memory requirement. Parquet run summaries still use a single table.
+memory requirement. The column names and types stay in memory across batches.
 
 ## API, web and MCP
 

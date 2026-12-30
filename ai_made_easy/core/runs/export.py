@@ -95,8 +95,8 @@ def _sample_kind(value: object) -> str:
     return type(value).__name__
 
 
-def _write_epoch_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
-    """Fix the schema before opening the writer, even for late or sparse metrics."""
+def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
+    """Fix the schema before opening the writer, even for late or sparse columns."""
     first = list(islice(rows, _PARQUET_BATCH + 1))
     if len(first) <= _PARQUET_BATCH:
         columns = list(dict.fromkeys(k for row in first for k in row))
@@ -222,16 +222,12 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
         os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
+        source = _iter_epoch_rows if epochs else _iter_run_rows
+        rows = source(history, project)
         if fmt == "csv":
-            source = _iter_epoch_rows if epochs else _iter_run_rows
-            count, width = _write_csv(staged, source(history, project))
-        elif epochs:
-            count, width = _write_epoch_parquet(staged, _iter_epoch_rows(history, project))
+            count, width = _write_csv(staged, rows)
         else:
-            rows = run_rows(history, project)
-            columns = list(dict.fromkeys(k for row in rows for k in row))
-            _write_table(staged, fmt, rows, columns)
-            count, width = len(rows), len(columns)
+            count, width = _write_parquet(staged, rows)
         _replace_export(staged, target)
     return {"path": str(out), "format": fmt, "rows": count, "columns": width}
 
