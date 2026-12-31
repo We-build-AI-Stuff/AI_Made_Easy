@@ -12,6 +12,7 @@
     export_formats.py   verification + optional ONNX / TorchScript / Core ML /
                         ExecuTorch / LiteRT exports, each checked against the model
                         (run in the training Python environment)
+    _export_files.py    file replacement helpers
     exporters.py        the converters export_formats.py uses (exporters.py here)
 
 Pure Python; the verification step runs as a subprocess.
@@ -26,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ai_made_easy.core import _export_files
 from ai_made_easy.core.deploy import exporters, templates
 
 FORMATS = exporters.FORMATS
@@ -415,6 +417,7 @@ def build_package(run_dir: Path | str, out_dir: Path | str, *, formats: tuple[st
     (out_dir / "export_formats.py").write_text(templates.EXPORT_SCRIPT.format(
         framework=framework, formats=tuple(f for f in formats if f not in blocked),
         kind=kind), encoding="utf-8")
+    shutil.copy2(Path(_export_files.__file__), out_dir / "_export_files.py")
     shutil.copy2(Path(exporters.__file__), out_dir / "exporters.py")
 
     result = PackageResult(out_dir, meta)
