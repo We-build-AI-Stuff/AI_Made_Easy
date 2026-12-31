@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -337,6 +337,11 @@ class RunHistory:
     def keep_epochs(self, run_id: str, last: int) -> None:
         """Keep the epochs up to ``last`` (a resumed run continues after it): later ones
         are forgotten, and the epoch count and best metrics recomputed."""
+        self.replace_epochs(run_id, (event for event in self.iter_epochs(run_id)
+                                     if event["epoch"] <= last))
+
+    def replace_epochs(self, run_id: str, events: Iterable[dict]) -> None:
+        """Stage a replay and its recomputed summary before replacing local history."""
         from ai_made_easy.core.runs.export import _replace_export
 
         with self._lock:
@@ -356,8 +361,8 @@ class RunHistory:
                 staged_log = Path(scratch) / "epochs.jsonl"
                 staged_summary = Path(scratch) / "run.json"
                 with staged_log.open("w", encoding="utf-8") as stream:
-                    for event in self.iter_epochs(run_id):
-                        if event["epoch"] <= last:
+                    for event in events:
+                        if _event_epoch(event) is not None:
                             stream.write(json.dumps(event) + "\n")
                             self._count_epoch(record, event)
                 # Finish both writes before replacing either history file.
@@ -389,13 +394,8 @@ class RunHistory:
                         remove_tree(backup)
 
     def reset_epochs(self, run_id: str) -> None:
-        """Forget recorded epochs (before replaying a remote run's events again)."""
-        with self._lock:
-            record = self.get(run_id)
-            (self.path(run_id) / "epochs.jsonl").unlink(missing_ok=True)
-            record.epochs_done = 0
-            record.best_metrics = {}
-            self.save(record)
+        """Clear recorded epochs and their summary together."""
+        self.replace_epochs(run_id, ())
 
     def mark_interrupted(self) -> int:
         """Runs left 'running' by a process that no longer exists become 'failed'.

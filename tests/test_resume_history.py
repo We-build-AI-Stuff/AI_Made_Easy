@@ -249,3 +249,136 @@ def test_append_and_recount_agree_on_damaged_events(tmp_path):
     assert [row["epoch"] for row in history.epochs(run.run_id)] == [1, 3, 4]
     assert history.get(run.run_id).epochs_done == 3
     assert history.get(run.run_id).best_metrics == {"loss": 0.6}
+
+
+def _remote_run(tmp_path, monkeypatch, reattach):
+    from ai_made_easy.core.runner import manager
+
+    history = RunHistory(tmp_path / "runs")
+    record = history.create({}, data_fingerprint="")
+    history.update(record.run_id, status="running", backend="ssh:box", remote={"dir": "/r"})
+    for i in (1, 2):
+        history.append_epoch(record.run_id, {"type": "epoch", "epoch": i, "metrics": {"loss": 9 - i}})
+
+    class Remote(manager.backends.RemoteBackend):
+        def reattach(self, run):
+            reattach(run)
+
+    monkeypatch.setattr(manager.backends, "resolve", lambda spec: Remote())
+    return manager.RunManager(history), record.run_id
+
+
+def test_remote_reattach_failure_can_retry_without_losing_epochs(tmp_path, monkeypatch):
+    def offline(run):
+        raise OSError("offline")
+
+    manager, run_id = _remote_run(tmp_path, monkeypatch, offline)
+    for _ in range(2):
+        with pytest.raises(OSError, match="offline"):
+            manager.attach(run_id)
+        assert not manager.is_live(run_id)
+        assert len(manager.history.epochs(run_id)) == 2
+        assert manager.history.get(run_id).best_metrics == {"loss": 7}
+
+
+def test_remote_partial_replay_preserves_saved_history_until_caught_up(tmp_path, monkeypatch):
+    manager, run_id = _remote_run(tmp_path, monkeypatch, lambda run: None)
+    history = manager.history
+    saved = history.epochs(run_id)
+    manager.attach(run_id)
+    run = manager.get(run_id)
+    assert history.epochs(run_id) == saved
+    run.record({"type": "epoch", "epoch": 1, "metrics": {"loss": 4}})
+    run.record({"type": "epoch", "epoch": "broken"})
+    assert history.epochs(run_id) == saved
+    assert history.get(run_id).best_metrics == {"loss": 7}
+    for i in (2, 3):
+        run.record({"type": "epoch", "epoch": i, "metrics": {"loss": 5 - i}})
+        assert [event["epoch"] for event in history.epochs(run_id)] == list(range(1, i + 1))
+        assert history.get(run_id).best_metrics == {"loss": 5 - i}
+
+
+def test_remote_replay_failed_commit_preserves_original(tmp_path, monkeypatch):
+    from ai_made_easy.core.runs import export
+
+    manager, run_id = _remote_run(tmp_path, monkeypatch, lambda run: None)
+    history = manager.history
+    saved = history.epochs(run_id)
+    replace = export._replace_export
+
+    def busy(staged, target):
+        if target.name == "epochs.jsonl":
+            raise PermissionError("locked log")
+        replace(staged, target)
+
+    monkeypatch.setattr(export, "_replace_export", busy)
+    manager.attach(run_id)
+    run = manager.get(run_id)
+    for i in (1, 2, 3):
+        run.record({"type": "epoch", "epoch": i, "metrics": {"loss": i}})
+    run.record({"type": "done", "returncode": 0})
+    assert run.state == "failed"
+    assert "locked log" in run.error
+    assert history.epochs(run_id) == saved
+    assert history.get(run_id).best_metrics == {"loss": 7}
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_results_import_rejects_missing_events_before_merging(tmp_path, monkeypatch, empty):
+    import json
+    import zipfile
+
+    manager, run_id = _remote_run(tmp_path, monkeypatch, lambda run: None)
+    folder = manager.history.path(run_id)
+    saved = manager.history.epochs(run_id)
+    (folder / "events.jsonl").write_text('{"type":"done","returncode":0}\n', encoding="utf-8")
+    (folder / "model.pt").write_bytes(b"original")
+    path = tmp_path / "partial.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("bundle.json", json.dumps({"run_id": run_id}))
+        archive.writestr("model.pt", b"incomplete")
+        if empty:
+            archive.writestr("events.jsonl", b"")
+    with pytest.raises(ValueError, match="events.jsonl"):
+        manager.import_results(path)
+    assert not manager.is_live(run_id)
+    assert manager.history.epochs(run_id) == saved
+    assert (folder / "model.pt").read_bytes() == b"original"
+
+
+def test_results_import_streams_physical_lines(tmp_path, monkeypatch):
+    import json
+    import zipfile
+
+    manager, run_id = _remote_run(tmp_path, monkeypatch, lambda run: None)
+    path = tmp_path / "results.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("bundle.json", json.dumps({"run_id": run_id}))
+        archive.writestr("events.jsonl", (
+            b'{"type":"epoch","epoch":1,"metrics":{"loss":2}}\n'
+            b'broken \xff\n'
+            + '{"type":"epoch","epoch":2,"metrics":{"loss":1},"note":"a\u2028b"}\n'.encode()
+            + b'{"type":"done","returncode":0}\n'))
+        archive.writestr("exit_code", "0")
+    read_text = Path.read_text
+
+    def bounded(path, *args, **kwargs):
+        assert path.name != "events.jsonl"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", bounded)
+    assert manager.import_results(path)["state"] == "finished"
+    epochs = manager.history.epochs(run_id)
+    assert [event["epoch"] for event in epochs] == [1, 2]
+    assert epochs[-1]["note"] == "a\u2028b"
+    assert manager.history.get(run_id).best_metrics == {"loss": 1}
+
+
+def test_remote_replay_recomputes_stale_summary_without_log(tmp_path, monkeypatch):
+    manager, run_id = _remote_run(tmp_path, monkeypatch, lambda run: None)
+    (manager.history.path(run_id) / "epochs.jsonl").unlink()
+    manager.attach(run_id)
+    manager.get(run_id).record({"type": "epoch", "epoch": 1, "metrics": {"loss": 10}})
+    record = manager.history.get(run_id)
+    assert record.epochs_done == 1
+    assert record.best_metrics == {"loss": 10}
