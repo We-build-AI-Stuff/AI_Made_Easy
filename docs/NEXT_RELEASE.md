@@ -15,7 +15,9 @@ choosing the next version. No open issues were listed on 2026-12-28.
    131,072 cells per group, with at least one row. A metric added in the last
    epoch counts toward the width of every group. Larger exports use a temporary
    file next to the destination. This reduces peak memory at the cost of extra
-   disk space and conversion time. Recheck timing and memory with real histories.
+   disk space and conversion time. The writer reads complete columns directly
+   and fills gaps only in sparse columns. Compare both cases against a single
+   table when checking timing, memory and output accuracy on real histories.
 3. **Recover verified 3.12 fixes.** Recheck desktop shutdown and resume races
    from #88 first. Run GPU sharding on real hardware before claiming support
    has been validated there. Then test GGUF output against reference predictions

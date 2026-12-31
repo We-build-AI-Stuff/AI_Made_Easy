@@ -19,6 +19,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from itertools import chain, islice
+from operator import itemgetter
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -128,9 +129,11 @@ def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
         block_size = min(256, _parquet_batch_size(len(columns)))
         while block := list(islice(source, block_size)):
             for row in block:
+                present.update(row.keys())
                 for key, value in row.items():
-                    examples[key].setdefault(_sample_kind(value), value)
-                    present[key] += 1
+                    # Float metrics have a single promotion class regardless of magnitude.
+                    kind = "float" if type(value) is float else _sample_kind(value)
+                    examples[key].setdefault(kind, value)
             spool.write(json.dumps(block, separators=(",", ":")).encode() + b"\n")
             count += len(block)
             block_size = min(256, _parquet_batch_size(len(examples)))
@@ -159,7 +162,11 @@ def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
                 arrays = []
                 for field in schema:
                     dtype = dtypes[field.name]
-                    series = pd.Series([row.get(field.name, missing) for row in batch], dtype=dtype)
+                    if present[field.name] == count:
+                        values = list(map(itemgetter(field.name), batch))
+                    else:
+                        values = [row.get(field.name, missing) for row in batch]
+                    series = pd.Series(values, dtype=dtype)
                     if series.dtype == object:
                         series = series.map(_parquet_text)
                     arrays.append(pa.Array.from_pandas(series, type=field.type))

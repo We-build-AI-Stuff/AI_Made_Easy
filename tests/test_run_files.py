@@ -416,3 +416,22 @@ def test_wide_parquet_limits_row_groups_by_final_width(tmp_path, monkeypatch, la
     pd.testing.assert_frame_equal(pd.read_parquet(path), pd.read_parquet(reference))
     with pq.ParquetFile(path) as f:
         assert [f.metadata.row_group(i).num_rows for i in range(f.num_row_groups)] == groups
+
+
+def test_parquet_mixed_column_coverage_across_row_groups(tmp_path, monkeypatch):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    monkeypatch.setattr(export, "_PARQUET_BATCH", 2)
+    # Key order varies. A missing score in the middle must stay missing.
+    rows = [
+        {"epoch": 1, "loss": 0.8, "score": 0.1},
+        {"loss": 0.7, "epoch": 2, "score": 0.2},
+        {"loss": 0.6, "epoch": 3},
+        {"score": 0.4, "epoch": 4, "loss": 0.5},
+        {"epoch": 5, "loss": 0.4, "score": 0.5, "late": 0.0},
+    ]
+    path = tmp_path / "mixed.parquet"
+    assert export._write_parquet(path, iter(rows)) == (5, 4)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), pd.DataFrame(rows))
