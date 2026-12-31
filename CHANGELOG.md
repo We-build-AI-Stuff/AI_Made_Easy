@@ -12,6 +12,9 @@
 - Reconnecting to a remote run keeps the saved epochs until replay catches up.
   A failed connection can be retried. Results ZIP imports read one event at a
   time and reject missing or empty event logs before replacing local files.
+- Colab ZIP imports and Kaggle downloads stage replacement models and restore
+  previous outputs if installation fails. Kaggle reports download errors
+  without replaying a previous run's completion event.
 - Invalid epoch numbers no longer prevent resume or distort the best metrics.
   History and exports keep valid epochs on both sides of a damaged entry.
 - Run history retries brief Windows file locks. A persistent write failure

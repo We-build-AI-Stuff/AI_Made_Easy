@@ -173,6 +173,21 @@ password or token in AI Made Easy.
 | `manual` | `false` | skip Drive: notebook plus results zip |
 | `poll_seconds` | `10` | how often to look for new events in Drive |
 
+### Recovering downloaded results
+
+Colab ZIP imports and Kaggle downloads stage their outputs inside the run folder
+before replacing existing models. Keep enough space for the download and the old
+outputs until installation finishes. The local run record and epoch log are managed
+separately. Replay keeps the previous log until it receives as many valid epochs
+as the saved history contains.
+
+If installation fails, AI Made Easy attempts to restore the old files. If a file
+lock prevents recovery, the error gives a `.results-…` folder. Keep that folder.
+Its `previous` directory contains the originals that could not be restored.
+Close programs using those files and compare the copies before restoring them.
+A missing or empty event log means the download is incomplete. Get a fresh copy
+of the results before importing again.
+
 ## Modal
 
 ```bash

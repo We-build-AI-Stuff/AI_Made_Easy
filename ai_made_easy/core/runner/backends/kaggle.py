@@ -200,22 +200,27 @@ class KaggleBackend(RemoteBackend):
             time.sleep(self.poll)
 
     def _collect(self, run: TrainingRun, client: KaggleClient, code: int) -> None:
-        with tempfile.TemporaryDirectory() as dest:
-            try:
+        try:
+            with tempfile.TemporaryDirectory() as dest:
                 client.output(run.slug, dest)
-            except Exception as exc:  # noqa: BLE001
-                self.note(run, f"could not download the kernel's outputs: {exc}")
-            produced = Path(dest) / "aime_run"
-            log_tail = _kernel_log(Path(dest))
-            if produced.is_dir():
+                produced = Path(dest) / "aime_run"
+                log_tail = _kernel_log(Path(dest))
+                events = produced / "events.jsonl"
+                if not events.is_file() or not events.stat().st_size:
+                    raise BackendError(log_tail or "Kaggle returned no usable events.jsonl")
+                exit_file = produced / "exit_code"
+                if exit_file.is_file():
+                    value = exit_file.read_text(encoding="utf-8").strip()
+                    if value.lstrip("-").isdigit():
+                        code = int(value)
                 merge_folder(produced, run.workdir)
-        events = run.workdir / "events.jsonl"
-        if events.exists():
-            for line in events.read_text(encoding="utf-8").splitlines():
-                self.feed(run, line)
-        exit_file = run.workdir / "exit_code"
-        if exit_file.exists() and exit_file.read_text(encoding="utf-8").strip().lstrip("-").isdigit():
-            code = int(exit_file.read_text(encoding="utf-8").strip())
+            with (run.workdir / "events.jsonl").open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    self.feed(run, line)
+        except Exception as exc:  # noqa: BLE001 — SDK and filesystem failures must end the poller
+            run.record({"type": "error", "traceback": f"Could not collect Kaggle results: {exc}"})
+            run.process_exited(code or 1)
+            return
         if run.held_done is None and code and log_tail:
             run.record({"type": "error", "traceback": log_tail})
         self.finish(run, code)
