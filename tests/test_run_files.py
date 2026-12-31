@@ -250,13 +250,15 @@ def test_parquet_batches_match_single_table_with_late_columns(tmp_path, monkeypa
         ]
 
 
-def test_parquet_late_write_failure_keeps_previous_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("epochs", [False, True])
+def test_parquet_late_write_failure_keeps_previous_file(tmp_path, monkeypatch, epochs):
     pytest.importorskip("pandas")
     pq = pytest.importorskip("pyarrow.parquet")
     from ai_made_easy.core.runs import export
 
     history = RunHistory(tmp_path / "runs")
-    history.create({"name": "test"}, data_fingerprint="")
+    for _ in range(1 if epochs else 5):
+        history.create({"name": "test"}, data_fingerprint="")
     monkeypatch.setattr(export, "_PARQUET_BATCH", 2)
     monkeypatch.setattr(history, "iter_epochs", lambda _: ({"epoch": i} for i in range(5)))
     out = tmp_path / "epochs.parquet"
@@ -272,7 +274,7 @@ def test_parquet_late_write_failure_keeps_previous_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pq.ParquetWriter, "write_table", write)
     with pytest.raises(OSError, match="disk full"):
-        export_runs(history, out, epochs=True)
+        export_runs(history, out, epochs=epochs)
     assert sizes == [2, 2]
     assert out.read_bytes() == b"previous"
     assert not list(tmp_path.glob(".aime-*"))
@@ -358,3 +360,78 @@ def test_copied_run_record_cannot_redirect_project_history(tmp_path):
     assert log.read_bytes() == b'{"epoch":1}\n'
     assert history.get(source.run_id).note == ""
     assert (copy / "run.json").read_text(encoding="utf-8") == json.dumps(data)
+
+
+def test_summary_parquet_batches_match_single_table(tmp_path, monkeypatch):
+    pd = pytest.importorskip("pandas")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+    from ai_made_easy.core.runs.history import RunRecord
+
+    history = RunHistory(tmp_path / "runs")
+    calls = []
+
+    def records(*, project, oldest_first):
+        calls.append((project, oldest_first))
+        for i in range(9):
+            params = {"layers": [i, 2], "width": i if i < 7 else "auto", "unset": None,
+                      "flag": bool(i % 2), "optional": None if i < 5 else "text"}
+            if i > 5:
+                params.update(late="模型", enabled=True, count=i)
+            yield RunRecord(run_id=str(i), name="Δ", project=project, params=params,
+                            created_at=1.0, finished_at=2.5 if i > 6 else None,
+                            final_metrics={"value": i if i < 8 else 0.75})
+
+    monkeypatch.setattr(history, "iter_records", records)
+    reference = tmp_path / "reference.parquet"
+    rows = export.run_rows(history, "demo")
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    export._write_table(reference, "parquet", rows, columns)
+    calls.clear()
+    monkeypatch.setattr(export, "_PARQUET_BATCH", 4)
+    out = tmp_path / "summary.parquet"
+    report = export_runs(history, out, project="demo")
+    assert calls == [("demo", True)]
+    assert (report["rows"], report["columns"]) == (9, len(columns))
+    pd.testing.assert_frame_equal(pd.read_parquet(out), pd.read_parquet(reference))
+    with pq.ParquetFile(out) as file:
+        assert [file.metadata.row_group(i).num_rows for i in range(file.num_row_groups)] == [4, 4, 1]
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("limit,groups", [(24, [3, 3, 3, 1]), (4, [1] * 10)])
+def test_wide_parquet_limits_row_groups_by_final_width(tmp_path, monkeypatch, late, limit, groups):
+    pd = pytest.importorskip("pandas")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    monkeypatch.setattr(export, "_PARQUET_CELLS", limit)
+    rows = [{"epoch": i, "name": "模型"} for i in range(10)]
+    for row in rows[9 if late else 0:]:
+        row.update({f"score_{j}": row["epoch"] + j / 10 for j in range(6)})
+    reference = tmp_path / "expected.parquet"
+    export._write_table(reference, "parquet", rows, list(rows[-1]))
+    path = tmp_path / "wide.parquet"
+    assert export._write_parquet(path, iter(rows)) == (10, 8)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), pd.read_parquet(reference))
+    with pq.ParquetFile(path) as f:
+        assert [f.metadata.row_group(i).num_rows for i in range(f.num_row_groups)] == groups
+
+
+def test_parquet_mixed_column_coverage_across_row_groups(tmp_path, monkeypatch):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    monkeypatch.setattr(export, "_PARQUET_BATCH", 2)
+    # Key order varies. A missing score in the middle must stay missing.
+    rows = [
+        {"epoch": 1, "loss": 0.8, "score": 0.1},
+        {"loss": 0.7, "epoch": 2, "score": 0.2},
+        {"loss": 0.6, "epoch": 3},
+        {"score": 0.4, "epoch": 4, "loss": 0.5},
+        {"epoch": 5, "loss": 0.4, "score": 0.5, "late": 0.0},
+    ]
+    path = tmp_path / "mixed.parquet"
+    assert export._write_parquet(path, iter(rows)) == (5, 4)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), pd.DataFrame(rows))

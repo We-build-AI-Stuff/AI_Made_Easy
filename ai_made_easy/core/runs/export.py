@@ -19,6 +19,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from itertools import chain, islice
+from operator import itemgetter
 from pathlib import Path
 
 from ai_made_easy.core.runs.history import RunHistory
@@ -81,6 +82,11 @@ def _write_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
 
 
 _PARQUET_BATCH = 4096
+_PARQUET_CELLS = 131072  # 4096 rows at 32 columns. Individual values can vary in size.
+
+
+def _parquet_batch_size(width: int) -> int:
+    return max(1, min(_PARQUET_BATCH, _PARQUET_CELLS // max(1, width)))
 
 
 def _sample_kind(value: object) -> str:
@@ -95,12 +101,17 @@ def _sample_kind(value: object) -> str:
     return type(value).__name__
 
 
-def _write_epoch_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
-    """Fix the schema before opening the writer, even for late or sparse metrics."""
-    first = list(islice(rows, _PARQUET_BATCH + 1))
-    if len(first) <= _PARQUET_BATCH:
-        columns = list(dict.fromkeys(k for row in first for k in row))
-        _write_table(out, "parquet", first, columns)
+def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
+    """Fix the schema before opening the writer, even for late or sparse columns."""
+    first = []
+    columns: dict[str, None] = {}
+    for row in rows:
+        first.append(row)
+        columns.update(dict.fromkeys(row))
+        if len(first) > _parquet_batch_size(len(columns)):
+            break
+    else:
+        _write_table(out, "parquet", first, list(columns))
         return len(first), len(columns)
 
     try:
@@ -115,14 +126,19 @@ def _write_epoch_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
     count = 0
     with tempfile.TemporaryFile(dir=out.parent) as spool:
         source = chain(first, rows)
-        while block := list(islice(source, 256)):
+        block_size = min(256, _parquet_batch_size(len(columns)))
+        while block := list(islice(source, block_size)):
             for row in block:
+                present.update(row.keys())
                 for key, value in row.items():
-                    examples[key].setdefault(_sample_kind(value), value)
-                    present[key] += 1
+                    # Float metrics have a single promotion class regardless of magnitude.
+                    kind = "float" if type(value) is float else _sample_kind(value)
+                    examples[key].setdefault(kind, value)
             spool.write(json.dumps(block, separators=(",", ":")).encode() + b"\n")
             count += len(block)
-        first.clear()
+            block_size = min(256, _parquet_batch_size(len(examples)))
+            if first and count >= len(first):
+                first.clear()
         missing = float("nan")
         dtypes = {}
         fields = []
@@ -140,11 +156,17 @@ def _write_epoch_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
         schema = pa.schema(fields)
         with pq.ParquetWriter(out, schema) as writer:
             buffered = chain.from_iterable(map(json.loads, spool))
-            while batch := list(islice(buffered, _PARQUET_BATCH)):
+            # A metric first seen on the last row still widens every row group.
+            batch_size = _parquet_batch_size(len(fields))
+            while batch := list(islice(buffered, batch_size)):
                 arrays = []
                 for field in schema:
                     dtype = dtypes[field.name]
-                    series = pd.Series([row.get(field.name, missing) for row in batch], dtype=dtype)
+                    if present[field.name] == count:
+                        values = list(map(itemgetter(field.name), batch))
+                    else:
+                        values = [row.get(field.name, missing) for row in batch]
+                    series = pd.Series(values, dtype=dtype)
                     if series.dtype == object:
                         series = series.map(_parquet_text)
                     arrays.append(pa.Array.from_pandas(series, type=field.type))
@@ -222,16 +244,12 @@ def export_runs(history: RunHistory, out: str | Path, *, project: str | None = N
         os.close(os.open(target, os.O_WRONLY))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aime-") as work:
         staged = Path(work) / target.name
+        source = _iter_epoch_rows if epochs else _iter_run_rows
+        rows = source(history, project)
         if fmt == "csv":
-            source = _iter_epoch_rows if epochs else _iter_run_rows
-            count, width = _write_csv(staged, source(history, project))
-        elif epochs:
-            count, width = _write_epoch_parquet(staged, _iter_epoch_rows(history, project))
+            count, width = _write_csv(staged, rows)
         else:
-            rows = run_rows(history, project)
-            columns = list(dict.fromkeys(k for row in rows for k in row))
-            _write_table(staged, fmt, rows, columns)
-            count, width = len(rows), len(columns)
+            count, width = _write_parquet(staged, rows)
         _replace_export(staged, target)
     return {"path": str(out), "format": fmt, "rows": count, "columns": width}
 
