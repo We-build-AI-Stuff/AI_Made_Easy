@@ -63,6 +63,47 @@ def test_replace_filtered_export(tmp_path, fmt):
     assert frame["project"].tolist() == ["second"]
 
 
+@pytest.mark.parametrize("locked", [1, 99])
+def test_windows_backup_cleanup_after_success(tmp_path, monkeypatch, caplog, locked):
+    import ctypes
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from ai_made_easy.core._export_files import _windows_replace
+
+    target, staged = tmp_path / "run.json", tmp_path / "staged"
+    target.write_bytes(b"previous")
+    staged.write_bytes(b"new")
+    attempts = []
+    unlink = Path.unlink
+
+    def replace(out, source, backup, *args):
+        Path(out).rename(backup)
+        Path(source).rename(out)
+        return True
+
+    def busy(path, **kwargs):
+        if path.name.startswith(".aime-backup-"):
+            attempts.append(path)
+            if len(attempts) <= locked:
+                raise PermissionError("locked by another reader")
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(ReplaceFileW=replace),
+                        raising=False)
+    monkeypatch.setattr(Path, "unlink", busy)
+    _windows_replace(staged, target)
+    assert target.read_bytes() == b"new"
+    assert not staged.exists()
+    assert 1 < len(attempts) < 99
+    if locked == 1:
+        assert not attempts[0].exists()
+        assert not caplog.records
+    else:
+        assert attempts[0].read_bytes() == b"previous"
+        assert str(attempts[0]) in caplog.text
+
+
 def test_export_respects_read_only_file(tmp_path):
     out = tmp_path / "saved.csv"
     out.write_bytes(b"previous")

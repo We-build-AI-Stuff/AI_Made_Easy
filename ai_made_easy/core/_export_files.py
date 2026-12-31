@@ -1,9 +1,11 @@
 """File replacement shared by run exports and standalone serving packages."""
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -28,7 +30,18 @@ def _windows_replace(staged: Path, target: Path) -> None:
     backup = target.with_name(f".aime-backup-{uuid.uuid4().hex}")
     replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
     if replace(str(target), str(staged), str(backup), 0, None, None):
-        backup.unlink(missing_ok=True)
+        # Replacement has committed. Reporting a cleanup error as a failed move
+        # can make callers roll back other files that belong to the same save.
+        for delay in (0, 0.05, 0.15):
+            if delay:
+                time.sleep(delay)
+            try:
+                backup.unlink(missing_ok=True)
+                return
+            except OSError as exc:
+                error = exc
+        logging.getLogger(__name__).warning(
+            "Saved %s but could not remove the previous copy at %s: %s", target, backup, error)
         return
     error = ctypes.WinError(ctypes.get_last_error())
     if backup.exists():
