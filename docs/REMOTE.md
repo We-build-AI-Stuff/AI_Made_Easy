@@ -173,6 +173,26 @@ password or token in AI Made Easy.
 | `manual` | `false` | skip Drive: notebook plus results zip |
 | `poll_seconds` | `10` | how often to look for new events in Drive |
 
+### Recovering downloaded results
+
+Colab ZIP imports and Kaggle downloads stage their outputs inside the run folder
+before replacing existing models. Keep enough space for the download and the old
+outputs until installation finishes. The local run record and epoch log are managed
+separately. Replay keeps the previous log until it receives as many valid epochs
+as the saved history contains.
+
+If installation fails, AI Made Easy attempts to restore the old files. If a file
+lock prevents recovery, the error gives a `.results-…` folder. Keep that folder.
+Its `previous` directory contains the originals that could not be restored.
+Close programs using those files and compare the copies before restoring them.
+
+Before replacing local files, the importer checks the worker's completion event
+in `events.jsonl`. A successful run needs a valid completion event, even when
+`exit_code` is zero. If the log is incomplete or reports success while the
+launcher reports failure, download the results again. A crashed worker can
+still be imported as a failed run when the launcher saved a nonzero exit code
+and the log contains diagnostic output.
+
 ## Modal
 
 ```bash
@@ -229,6 +249,18 @@ when the run ends, and the resumed run carries it out again in its bundle. On Ka
 state comes back only with the kernel's outputs, so a kernel stopped from the app can't
 resume. Kaggle and Colab runs carry at most 20 MB inside their one file, saved state
 included.
+
+The saved epoch must be a positive whole number. If the checkpoint metadata
+is missing or invalid, training stays stopped and the log remains intact.
+If a log ends without a newline, the next append starts a fresh line and
+recomputes the summary from readable events. Any incomplete bytes stay on disk.
+Before restarting, the app keeps events up to the saved epoch and recomputes
+the best metrics. Allow free space for the retained events and two copies of
+the run record. Both writes finish before the saved files change. If replacing
+the epoch log fails, the app restores the previous record. If restoration also
+fails, the error identifies a recovery copy. Stop training and restore that
+copy as `run.json` before retrying. Each replacement is atomic on its own.
+An abrupt power loss between the two replacements can leave the files out of sync.
 
 ## Sweeps, pipelines and agents
 

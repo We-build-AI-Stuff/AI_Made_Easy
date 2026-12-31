@@ -14,10 +14,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,26 @@ def graph_params(graph_dict: dict) -> dict[str, Any]:
         for key, value in (node.get("params") or {}).items():
             out[f"{node['id']}.{key}"] = value
     return out
+
+
+def epoch_number(value: object) -> int | None:
+    """Accept whole epoch numbers, including zero-based logs and legacy numeric strings."""
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _event_epoch(event: object) -> int | None:
+    if not isinstance(event, dict):
+        return None
+    if event.get("metrics") is not None and not isinstance(event["metrics"], dict):
+        return None
+    return epoch_number(event.get("epoch"))
 
 
 def new_run_id() -> str:
@@ -210,7 +231,9 @@ class RunHistory:
                     event = json.loads(line.decode("utf-8"))
                 except ValueError:
                     continue
-                if isinstance(event, dict) and isinstance(event.get("metrics") or {}, dict):
+                epoch = _event_epoch(event)
+                if epoch is not None:
+                    event["epoch"] = epoch
                     yield event
 
     # ------------------------------------------------------------- write
@@ -250,16 +273,32 @@ class RunHistory:
     def append_epoch(self, run_id: str, event: dict) -> None:
         with self._lock:
             record = self.get(run_id)
-            with open(self.path(run_id) / "epochs.jsonl", "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(event) + "\n")
-            record.epochs_done += 1
-            for key, value in (event.get("metrics") or {}).items():
-                if not isinstance(value, (int, float)) or key == "lr":
-                    continue
-                best = record.best_metrics.get(key)
-                if best is None or (value < best if lower_is_better(key) else value > best):
-                    record.best_metrics[key] = float(value)
+            line = (json.dumps(event) + os.linesep).encode("utf-8")
+            with (self.path(run_id) / "epochs.jsonl").open("a+b") as fh:
+                # A crash can leave a complete or torn event without a newline.
+                # Inspect only the last byte on the normal append path.
+                repair = False
+                if fh.seek(0, os.SEEK_END):
+                    fh.seek(-1, os.SEEK_END)
+                    repair = fh.read(1) != b"\n"
+                fh.write(b"\n" + line if repair else line)
+            if repair:
+                record.epochs_done, record.best_metrics = 0, {}
+                for saved in self.iter_epochs(run_id):
+                    self._count_epoch(record, saved)
+            elif _event_epoch(event) is not None:
+                self._count_epoch(record, event)
             self.save(record)
+
+    @staticmethod
+    def _count_epoch(record: RunRecord, event: dict) -> None:
+        record.epochs_done += 1
+        for key, value in (event.get("metrics") or {}).items():
+            if not isinstance(value, (int, float)) or key == "lr":
+                continue
+            best = record.best_metrics.get(key)
+            if best is None or (value < best if lower_is_better(key) else value > best):
+                record.best_metrics[key] = float(value)
 
     def finalize(self, run_id: str, status: str, returncode: int | None = None,
                  error: str = "") -> RunRecord:
@@ -298,29 +337,65 @@ class RunHistory:
     def keep_epochs(self, run_id: str, last: int) -> None:
         """Keep the epochs up to ``last`` (a resumed run continues after it): later ones
         are forgotten, and the epoch count and best metrics recomputed."""
+        self.replace_epochs(run_id, (event for event in self.iter_epochs(run_id)
+                                     if event["epoch"] <= last))
+
+    def replace_epochs(self, run_id: str, events: Iterable[dict]) -> None:
+        """Stage a replay and its recomputed summary before replacing local history."""
+        from ai_made_easy.core.runs.export import _replace_export
+
         with self._lock:
             record = self.get(run_id)
-            kept = [e for e in self.iter_epochs(run_id) if int(e.get("epoch") or 0) <= last]
-            file = self.path(run_id) / "epochs.jsonl"
-            file.write_text("".join(json.dumps(e) + "\n" for e in kept), encoding="utf-8")
-            record.epochs_done, record.best_metrics = len(kept), {}
-            for event in kept:
-                for key, value in (event.get("metrics") or {}).items():
-                    if not isinstance(value, (int, float)) or key == "lr":
-                        continue
-                    best = record.best_metrics.get(key)
-                    if best is None or (value < best if lower_is_better(key) else value > best):
-                        record.best_metrics[key] = float(value)
-            self.save(record)
+            folder = self.path(run_id)
+            log = (folder / "epochs.jsonl").resolve()
+            summary = (folder / "run.json").resolve()
+            if log == summary:
+                raise ValueError("the epoch log and run record must be separate files")
+            for target in (log, summary):
+                if target.exists():
+                    if not target.stat().st_mode & 0o222:
+                        raise PermissionError(f"read-only run history: {target}")
+                    os.close(os.open(target, os.O_WRONLY))
+            record.epochs_done, record.best_metrics = 0, {}
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".resume-") as scratch:
+                staged_log = Path(scratch) / "epochs.jsonl"
+                staged_summary = Path(scratch) / "run.json"
+                with staged_log.open("w", encoding="utf-8") as stream:
+                    for event in events:
+                        if _event_epoch(event) is not None:
+                            stream.write(json.dumps(event) + "\n")
+                            self._count_epoch(record, event)
+                # Finish both writes before replacing either history file.
+                staged_summary.write_text(json.dumps(asdict(record), indent=1, default=str),
+                                          encoding="utf-8")
+                # Back up the small record instead of duplicating the full log.
+                # Reserve the recovery path before touching either live file. A full
+                # disk can prevent creating a directory or moving a backup later.
+                backup = Path(tempfile.mkdtemp(dir=folder, prefix=".recovery-"))
+                original = backup / "run.json"
+                keep_backup = False
+                try:
+                    shutil.copyfile(summary, original)
+                    _replace_export(staged_summary, summary)
+                    keep_backup = True
+                    try:
+                        _replace_export(staged_log, log)
+                    except OSError:
+                        try:
+                            _replace_export(original, summary)
+                        except OSError as exc:
+                            raise OSError(f"Could not restore {summary}. Previous record saved at "
+                                          f"{original}") from exc
+                        keep_backup = False
+                        raise
+                    keep_backup = False
+                finally:
+                    if not keep_backup:
+                        remove_tree(backup)
 
     def reset_epochs(self, run_id: str) -> None:
-        """Forget recorded epochs (before replaying a remote run's events again)."""
-        with self._lock:
-            record = self.get(run_id)
-            (self.path(run_id) / "epochs.jsonl").unlink(missing_ok=True)
-            record.epochs_done = 0
-            record.best_metrics = {}
-            self.save(record)
+        """Clear recorded epochs and their summary together."""
+        self.replace_epochs(run_id, ())
 
     def mark_interrupted(self) -> int:
         """Runs left 'running' by a process that no longer exists become 'failed'.

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ai_made_easy.core.runner.backends import BackendError, RemoteBackend
-from ai_made_easy.core.runner.backends.bundle import merge_folder
+from ai_made_easy.core.runner.backends.bundle import merge_folder, validate_results
 from ai_made_easy.core.runs.history import FINAL_STATES
 
 if TYPE_CHECKING:
@@ -200,22 +200,28 @@ class KaggleBackend(RemoteBackend):
             time.sleep(self.poll)
 
     def _collect(self, run: TrainingRun, client: KaggleClient, code: int) -> None:
-        with tempfile.TemporaryDirectory() as dest:
-            try:
+        try:
+            with tempfile.TemporaryDirectory() as dest:
                 client.output(run.slug, dest)
-            except Exception as exc:  # noqa: BLE001
-                self.note(run, f"could not download the kernel's outputs: {exc}")
-            produced = Path(dest) / "aime_run"
-            log_tail = _kernel_log(Path(dest))
-            if produced.is_dir():
+                produced = Path(dest) / "aime_run"
+                log_tail = _kernel_log(Path(dest))
+                try:
+                    worker_code = validate_results(produced)
+                except ValueError as exc:
+                    if log_tail:
+                        raise BackendError(f"{exc}\n{log_tail}") from exc
+                    raise
+                if code and not worker_code:
+                    raise BackendError("Kaggle reported failure despite a successful worker event")
+                code = worker_code
                 merge_folder(produced, run.workdir)
-        events = run.workdir / "events.jsonl"
-        if events.exists():
-            for line in events.read_text(encoding="utf-8").splitlines():
-                self.feed(run, line)
-        exit_file = run.workdir / "exit_code"
-        if exit_file.exists() and exit_file.read_text(encoding="utf-8").strip().lstrip("-").isdigit():
-            code = int(exit_file.read_text(encoding="utf-8").strip())
+            with (run.workdir / "events.jsonl").open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    self.feed(run, line)
+        except Exception as exc:  # noqa: BLE001 — SDK and filesystem failures must end the poller
+            run.record({"type": "error", "traceback": f"Could not collect Kaggle results: {exc}"})
+            run.process_exited(code or 1)
+            return
         if run.held_done is None and code and log_tail:
             run.record({"type": "error", "traceback": log_tail})
         self.finish(run, code)

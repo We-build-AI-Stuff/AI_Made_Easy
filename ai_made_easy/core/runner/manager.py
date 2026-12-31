@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,7 +21,7 @@ from ai_made_easy.core.codegen import export_training
 from ai_made_easy.core.graph import Graph
 from ai_made_easy.core.runner import backends
 from ai_made_easy.core.runner.protocol import worker_script_path  # noqa: F401 — re-exported
-from ai_made_easy.core.runs.history import FINAL_STATES, RunHistory
+from ai_made_easy.core.runs.history import FINAL_STATES, RunHistory, _event_epoch
 
 Listener = Callable[[str, dict], None]
 FRAMEWORKS = ("auto", "pytorch", "keras", "sklearn")  # built-ins; see families.FRAMEWORK_PACKAGES
@@ -97,6 +98,7 @@ class TrainingRun:
         self.backend: backends.Backend = backends.LocalBackend()
         self.bundle = None             # the run bundle, for remote backends
         self.remote_offset = 0         # events.jsonl lines received so far
+        self._replay_remaining = 0
         self.held_done: dict | None = None
         self.accelerator: dict = {}
         self.remote_dir = ""
@@ -119,6 +121,17 @@ class TrainingRun:
         if len(self.events) > MAX_EVENTS:
             del self.events[: len(self.events) - MAX_EVENTS]
 
+    def begin_replay(self) -> None:
+        """Keep saved epochs until the remote stream has caught up, even after a disconnect."""
+        with self._lock:
+            if self.history is not None:
+                # The summary may be stale after a crash. Count readable rows on disk.
+                saved = sum(1 for _ in self.history.iter_epochs(self.run_id))
+                self._replay_remaining = max(1, saved)  # rebuild stale metrics even without a log
+            self.epochs.clear()
+            self.remote_offset = 0
+            self.held_done = None
+
     def record(self, event: dict) -> None:
         kind = event.get("type")
         warning = None
@@ -133,7 +146,12 @@ class TrainingRun:
             if self.history is not None:
                 try:
                     if kind == "epoch":
-                        self.history.append_epoch(self.run_id, event)
+                        if not self._replay_remaining:
+                            self.history.append_epoch(self.run_id, event)
+                        elif _event_epoch(event) is not None and not self._history_error:
+                            if self._replay_remaining == 1:
+                                self.history.replace_epochs(self.run_id, chain(self.epochs, (event,)))
+                            self._replay_remaining -= 1
                     elif kind in ("env", "resources"):
                         data = {k: v for k, v in event.items() if k != "type"}
                         self.history.update(self.run_id, **{kind: data})
@@ -361,14 +379,22 @@ class RunManager:
         run.remote_dir = remote.get("dir", "")
         run.remote_url = remote.get("url") or remote.get("notebook", "")
         run.slug = remote.get("slug", "")
-        self.history.reset_epochs(run_id)
+        run.begin_replay()
+        previous = self._runs.get(run_id)
         self._runs[run_id] = run
-        backend.reattach(run)
+        try:
+            backend.reattach(run)
+        except Exception:
+            if previous is None:
+                del self._runs[run_id]
+            else:
+                self._runs[run_id] = previous
+            raise
         return run.status()
 
     def import_results(self, path: str | Path) -> dict:
         """Complete a hand-off run (Colab without Drive) from its results zip."""
-        from ai_made_easy.core.runner.backends.bundle import merge_folder
+        from ai_made_easy.core.runner.backends.bundle import merge_folder, validate_results
 
         with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(path) as archive:
             root = Path(tmp).resolve()
@@ -388,6 +414,7 @@ class RunManager:
             record = self.history.get(run_id)
             if record.status in FINAL_STATES:
                 raise ValueError(f"run {run_id} is already {record.status}")
+            code = validate_results(folder)
             workdir = self.history.path(run_id)
             merge_folder(folder, workdir)
         run = self._runs.get(run_id)
@@ -396,15 +423,13 @@ class RunManager:
             run.listeners = self._listeners
             run.state = "running"
             self._runs[run_id] = run
-        self.history.reset_epochs(run_id)
+        run.begin_replay()
         replay = backends.RemoteBackend()
-        run.remote_offset = 0
         events = workdir / "events.jsonl"
-        for line in events.read_text(encoding="utf-8").splitlines() if events.exists() else []:
-            replay.feed(run, line)
-        exit_file = workdir / "exit_code"
-        code = exit_file.read_text(encoding="utf-8").strip() if exit_file.exists() else "1"
-        replay.finish(run, int(code) if code.lstrip("-").isdigit() else 1)
+        with events.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                replay.feed(run, line)
+        replay.finish(run, code)
         return run.status()
 
     def get(self, run_id: str) -> TrainingRun:

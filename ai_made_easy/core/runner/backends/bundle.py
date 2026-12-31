@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import json
 import os
 import re
 import shutil
 import tarfile
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -152,14 +154,96 @@ def unpack_outputs(data: bytes, run_dir: Path) -> None:
         tar.extractall(run_dir)
 
 
+def _result_code(value: object, source: str) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise ValueError(f"Invalid return code in {source}")
+
+
+def validate_results(folder: Path) -> int:
+    """Check completion before installing outputs. Keep worker crashes diagnosable."""
+    from ai_made_easy.core.runner.protocol import parse_event
+
+    events = folder / "events.jsonl"
+    if not events.is_file() or not events.stat().st_size:
+        raise ValueError("No usable events.jsonl in downloaded results")
+    exit_file = folder / "exit_code"
+    exit_code = None
+    if exit_file.is_file():
+        exit_code = _result_code(exit_file.read_text(encoding="utf-8"), "exit_code")
+
+    done = None
+    with events.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            event = parse_event(line)
+            if not event or event["type"] != "done":
+                continue
+            code = _result_code(event.get("returncode"), "events.jsonl")
+            if done is not None and code != done:
+                raise ValueError("Conflicting completion records in events.jsonl")
+            done = code
+    if done is None:
+        # A killed worker can leave a nonzero launcher status without a done event.
+        if exit_code:
+            return exit_code
+        raise ValueError("Incomplete events.jsonl: missing worker completion")
+    if exit_code is not None and bool(exit_code) != bool(done):
+        raise ValueError("Worker result in events.jsonl disagrees with exit_code")
+    return done
+
+
 def merge_folder(src: Path, run_dir: Path) -> None:
-    """Move downloaded outputs into the run folder, keeping the local run.json."""
-    for item in src.iterdir():
-        if item.name in ("run.json", "epochs.jsonl"):
-            continue
-        target = run_dir / item.name
-        if target.is_dir():
-            shutil.rmtree(target)
-        elif target.exists():
-            target.unlink()
-        shutil.move(str(item), str(target))
+    """Stage a complete transfer locally and restore earlier outputs on install failure."""
+    scratch = Path(tempfile.mkdtemp(dir=run_dir, prefix=".results-"))
+    incoming, previous = scratch / "incoming", scratch / "previous"
+    keep = False
+    try:
+        incoming.mkdir()
+        previous.mkdir()
+        for item in src.iterdir():
+            if item.name.casefold() in ("run.json", "epochs.jsonl"):
+                continue
+            shutil.move(str(item), str(incoming / item.name))
+        # All transfers, including any cross-device copies, finished before the
+        # first live file changes. Moves below stay on the same filesystem.
+        installed = []
+        keep = True  # even an interruption must leave the backups available
+        try:
+            for item in sorted(incoming.iterdir()):
+                target = run_dir / item.name
+                if target.exists() or target.is_symlink():
+                    target.rename(previous / item.name)
+                item.rename(target)
+                installed.append(target)
+        except OSError:
+            restore_error = None
+            for target in reversed(installed):
+                try:
+                    target.rename(incoming / target.name)
+                except OSError as exc:
+                    restore_error = exc
+            for original in sorted(previous.iterdir()):
+                target = run_dir / original.name
+                try:
+                    if target.exists() or target.is_symlink():
+                        raise FileExistsError(target)
+                    original.rename(target)
+                except OSError as exc:
+                    restore_error = exc
+            if restore_error is not None:
+                message = f"Could not restore all outputs. Recovery files are in {scratch}"
+                raise OSError(message) from restore_error
+            keep = False
+            raise
+        keep = False
+    finally:
+        if not keep:
+            try:
+                shutil.rmtree(scratch)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Could not clean up %s: %s", scratch, exc)
