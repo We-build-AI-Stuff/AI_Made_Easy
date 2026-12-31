@@ -394,7 +394,7 @@ class RunManager:
 
     def import_results(self, path: str | Path) -> dict:
         """Complete a hand-off run (Colab without Drive) from its results zip."""
-        from ai_made_easy.core.runner.backends.bundle import merge_folder
+        from ai_made_easy.core.runner.backends.bundle import merge_folder, validate_results
 
         with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(path) as archive:
             root = Path(tmp).resolve()
@@ -414,12 +414,7 @@ class RunManager:
             record = self.history.get(run_id)
             if record.status in FINAL_STATES:
                 raise ValueError(f"run {run_id} is already {record.status}")
-            # Never replay a stale event log or exit code left by an earlier attempt.
-            events = folder / "events.jsonl"
-            if not events.is_file() or not events.stat().st_size:
-                raise ValueError("results zip has no usable events.jsonl")
-            exit_file = folder / "exit_code"
-            code = exit_file.read_text(encoding="utf-8").strip() if exit_file.is_file() else "1"
+            code = validate_results(folder)
             workdir = self.history.path(run_id)
             merge_folder(folder, workdir)
         run = self._runs.get(run_id)
@@ -434,7 +429,7 @@ class RunManager:
         with events.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
                 replay.feed(run, line)
-        replay.finish(run, int(code) if code.lstrip("-").isdigit() else 1)
+        replay.finish(run, code)
         return run.status()
 
     def get(self, run_id: str) -> TrainingRun:

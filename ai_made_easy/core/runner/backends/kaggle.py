@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ai_made_easy.core.runner.backends import BackendError, RemoteBackend
-from ai_made_easy.core.runner.backends.bundle import merge_folder
+from ai_made_easy.core.runner.backends.bundle import merge_folder, validate_results
 from ai_made_easy.core.runs.history import FINAL_STATES
 
 if TYPE_CHECKING:
@@ -205,14 +205,15 @@ class KaggleBackend(RemoteBackend):
                 client.output(run.slug, dest)
                 produced = Path(dest) / "aime_run"
                 log_tail = _kernel_log(Path(dest))
-                events = produced / "events.jsonl"
-                if not events.is_file() or not events.stat().st_size:
-                    raise BackendError(log_tail or "Kaggle returned no usable events.jsonl")
-                exit_file = produced / "exit_code"
-                if exit_file.is_file():
-                    value = exit_file.read_text(encoding="utf-8").strip()
-                    if value.lstrip("-").isdigit():
-                        code = int(value)
+                try:
+                    worker_code = validate_results(produced)
+                except ValueError as exc:
+                    if log_tail:
+                        raise BackendError(f"{exc}\n{log_tail}") from exc
+                    raise
+                if code and not worker_code:
+                    raise BackendError("Kaggle reported failure despite a successful worker event")
+                code = worker_code
                 merge_folder(produced, run.workdir)
             with (run.workdir / "events.jsonl").open(encoding="utf-8", errors="replace") as stream:
                 for line in stream:

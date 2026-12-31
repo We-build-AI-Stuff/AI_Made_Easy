@@ -154,6 +154,49 @@ def unpack_outputs(data: bytes, run_dir: Path) -> None:
         tar.extractall(run_dir)
 
 
+def _result_code(value: object, source: str) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise ValueError(f"Invalid return code in {source}")
+
+
+def validate_results(folder: Path) -> int:
+    """Check completion before installing outputs. Keep worker crashes diagnosable."""
+    from ai_made_easy.core.runner.protocol import parse_event
+
+    events = folder / "events.jsonl"
+    if not events.is_file() or not events.stat().st_size:
+        raise ValueError("No usable events.jsonl in downloaded results")
+    exit_file = folder / "exit_code"
+    exit_code = None
+    if exit_file.is_file():
+        exit_code = _result_code(exit_file.read_text(encoding="utf-8"), "exit_code")
+
+    done = None
+    with events.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            event = parse_event(line)
+            if not event or event["type"] != "done":
+                continue
+            code = _result_code(event.get("returncode"), "events.jsonl")
+            if done is not None and code != done:
+                raise ValueError("Conflicting completion records in events.jsonl")
+            done = code
+    if done is None:
+        # A killed worker can leave a nonzero launcher status without a done event.
+        if exit_code:
+            return exit_code
+        raise ValueError("Incomplete events.jsonl: missing worker completion")
+    if exit_code is not None and bool(exit_code) != bool(done):
+        raise ValueError("Worker result in events.jsonl disagrees with exit_code")
+    return done
+
+
 def merge_folder(src: Path, run_dir: Path) -> None:
     """Stage a complete transfer locally and restore earlier outputs on install failure."""
     scratch = Path(tempfile.mkdtemp(dir=run_dir, prefix=".results-"))

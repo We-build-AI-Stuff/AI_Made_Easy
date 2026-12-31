@@ -185,8 +185,13 @@ If installation fails, AI Made Easy attempts to restore the old files. If a file
 lock prevents recovery, the error gives a `.results-…` folder. Keep that folder.
 Its `previous` directory contains the originals that could not be restored.
 Close programs using those files and compare the copies before restoring them.
-A missing or empty event log means the download is incomplete. Get a fresh copy
-of the results before importing again.
+
+Before replacing local files, the importer checks the worker's completion event
+in `events.jsonl`. A successful run needs a valid completion event, even when
+`exit_code` is zero. If the log is incomplete or reports success while the
+launcher reports failure, download the results again. A crashed worker can
+still be imported as a failed run when the launcher saved a nonzero exit code
+and the log contains diagnostic output.
 
 ## Modal
 

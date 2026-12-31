@@ -123,3 +123,69 @@ def test_kaggle_reads_downloaded_events_line_by_line(tmp_path):
     assert run.state == "finished"
     assert run.epochs == [{"type": "epoch", "epoch": 1}]
     assert run.remote_offset == 3
+
+
+@pytest.mark.parametrize("events,exit_code", [
+    ('{"type":"epoch","epoch":1}\n', None),
+    ('{"type":"epoch","epoch":1}\n{"type":"done"', "0"),
+    ('{"type":"done","returncode":null}', "0"),
+    ('{"type":"done","returncode":false}', "0"),
+    ('{"type":"done","returncode":"bad"}', None),
+    ('{"type":"done","returncode":0}', "1"),
+    ('{"type":"done","returncode":0}', "garbage"),
+    ('{"type":"done","returncode":1}\n{"type":"done","returncode":0}', None),
+])
+def test_incomplete_results_do_not_replace_local_model(tmp_path, events, exit_code):
+    import json
+    import zipfile
+
+    from ai_made_easy.core.runner.manager import RunManager
+    from ai_made_easy.core.runs.history import RunHistory
+
+    manager = RunManager(RunHistory(tmp_path / "runs"))
+    record = manager.history.create({}, data_fingerprint="")
+    folder = manager.history.path(record.run_id)
+    model = folder / "model.pt"
+    model.write_bytes(b"original")
+    summary = (folder / "run.json").read_bytes()
+    archive = tmp_path / "partial.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("bundle.json", json.dumps({"run_id": record.run_id}))
+        z.writestr("events.jsonl", events)
+        z.writestr("model.pt", b"partial")
+        if exit_code is not None:
+            z.writestr("exit_code", exit_code)
+    with pytest.raises(ValueError, match="events.jsonl|exit_code"):
+        manager.import_results(archive)
+    assert not manager.is_live(record.run_id)
+    assert model.read_bytes() == b"original"
+    assert (folder / "run.json").read_bytes() == summary
+
+
+def test_failed_kaggle_kernel_cannot_publish_successful_model(tmp_path):
+    run = TrainingRun("test", tmp_path / "script.py", tmp_path)
+    run.state = "running"
+    (tmp_path / "model.pt").write_bytes(b"original")
+
+    def output(slug, dest):
+        folder = Path(dest) / "aime_run"
+        folder.mkdir()
+        (folder / "events.jsonl").write_text('{"type":"done","returncode":0}', encoding="utf-8")
+        (folder / "model.pt").write_bytes(b"partial")
+
+    KaggleBackend()._collect(run, SimpleNamespace(output=output), 1)
+    assert run.state == "failed"
+    assert (tmp_path / "model.pt").read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("events,exit_code,expected", [
+    ('{"type":"done","returncode":"0"}', None, 0),
+    ('{"type":"error","traceback":"worker crashed"}', "-9", -9),
+    ('{"type":"done","returncode":-9}', "247", -9),
+    ('{"type":"done","returncode":0}\n{"type":"log","line":"closed"}', "0", 0),
+])
+def test_downloaded_result_codes_support_legacy_and_crashed_workers(tmp_path, events, exit_code, expected):
+    (tmp_path / "events.jsonl").write_text(events, encoding="utf-8")
+    if exit_code is not None:
+        (tmp_path / "exit_code").write_text(exit_code, encoding="utf-8")
+    assert bundle.validate_results(tmp_path) == expected

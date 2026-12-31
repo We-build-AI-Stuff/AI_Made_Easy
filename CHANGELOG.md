@@ -14,7 +14,8 @@
   time and reject missing or empty event logs before replacing local files.
 - Colab ZIP imports and Kaggle downloads stage replacement models and restore
   previous outputs if installation fails. Kaggle reports download errors
-  without replaying a previous run's completion event.
+  without replaying a previous run's completion event. Incomplete or conflicting
+  success records are rejected before local files change.
 - Invalid epoch numbers no longer prevent resume or distort the best metrics.
   History and exports keep valid epochs on both sides of a damaged entry.
 - Run history retries brief Windows file locks. A persistent write failure
