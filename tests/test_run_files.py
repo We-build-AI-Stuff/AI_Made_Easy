@@ -396,3 +396,23 @@ def test_summary_parquet_batches_match_single_table(tmp_path, monkeypatch):
     pd.testing.assert_frame_equal(pd.read_parquet(out), pd.read_parquet(reference))
     with pq.ParquetFile(out) as file:
         assert [file.metadata.row_group(i).num_rows for i in range(file.num_row_groups)] == [4, 4, 1]
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("limit,groups", [(24, [3, 3, 3, 1]), (4, [1] * 10)])
+def test_wide_parquet_limits_row_groups_by_final_width(tmp_path, monkeypatch, late, limit, groups):
+    pd = pytest.importorskip("pandas")
+    pq = pytest.importorskip("pyarrow.parquet")
+    from ai_made_easy.core.runs import export
+
+    monkeypatch.setattr(export, "_PARQUET_CELLS", limit)
+    rows = [{"epoch": i, "name": "模型"} for i in range(10)]
+    for row in rows[9 if late else 0:]:
+        row.update({f"score_{j}": row["epoch"] + j / 10 for j in range(6)})
+    reference = tmp_path / "expected.parquet"
+    export._write_table(reference, "parquet", rows, list(rows[-1]))
+    path = tmp_path / "wide.parquet"
+    assert export._write_parquet(path, iter(rows)) == (10, 8)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), pd.read_parquet(reference))
+    with pq.ParquetFile(path) as f:
+        assert [f.metadata.row_group(i).num_rows for i in range(f.num_row_groups)] == groups

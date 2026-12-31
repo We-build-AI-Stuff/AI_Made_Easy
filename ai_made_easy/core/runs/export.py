@@ -81,6 +81,11 @@ def _write_csv(out: Path, rows: Iterable[dict]) -> tuple[int, int]:
 
 
 _PARQUET_BATCH = 4096
+_PARQUET_CELLS = 131072  # 4096 rows at 32 columns. Individual values can vary in size.
+
+
+def _parquet_batch_size(width: int) -> int:
+    return max(1, min(_PARQUET_BATCH, _PARQUET_CELLS // max(1, width)))
 
 
 def _sample_kind(value: object) -> str:
@@ -97,10 +102,15 @@ def _sample_kind(value: object) -> str:
 
 def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
     """Fix the schema before opening the writer, even for late or sparse columns."""
-    first = list(islice(rows, _PARQUET_BATCH + 1))
-    if len(first) <= _PARQUET_BATCH:
-        columns = list(dict.fromkeys(k for row in first for k in row))
-        _write_table(out, "parquet", first, columns)
+    first = []
+    columns: dict[str, None] = {}
+    for row in rows:
+        first.append(row)
+        columns.update(dict.fromkeys(row))
+        if len(first) > _parquet_batch_size(len(columns)):
+            break
+    else:
+        _write_table(out, "parquet", first, list(columns))
         return len(first), len(columns)
 
     try:
@@ -115,14 +125,17 @@ def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
     count = 0
     with tempfile.TemporaryFile(dir=out.parent) as spool:
         source = chain(first, rows)
-        while block := list(islice(source, 256)):
+        block_size = min(256, _parquet_batch_size(len(columns)))
+        while block := list(islice(source, block_size)):
             for row in block:
                 for key, value in row.items():
                     examples[key].setdefault(_sample_kind(value), value)
                     present[key] += 1
             spool.write(json.dumps(block, separators=(",", ":")).encode() + b"\n")
             count += len(block)
-        first.clear()
+            block_size = min(256, _parquet_batch_size(len(examples)))
+            if first and count >= len(first):
+                first.clear()
         missing = float("nan")
         dtypes = {}
         fields = []
@@ -140,7 +153,9 @@ def _write_parquet(out: Path, rows: Iterator[dict]) -> tuple[int, int]:
         schema = pa.schema(fields)
         with pq.ParquetWriter(out, schema) as writer:
             buffered = chain.from_iterable(map(json.loads, spool))
-            while batch := list(islice(buffered, _PARQUET_BATCH)):
+            # A metric first seen on the last row still widens every row group.
+            batch_size = _parquet_batch_size(len(fields))
+            while batch := list(islice(buffered, batch_size)):
                 arrays = []
                 for field in schema:
                     dtype = dtypes[field.name]

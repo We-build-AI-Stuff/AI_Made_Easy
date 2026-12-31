@@ -10,9 +10,12 @@ choosing the next version. No open issues were listed on 2026-12-28.
 2. **Make runs portable.** Review the pending JSONL branch against these changes.
    Check one object per line, Unicode, empty histories, non-finite metrics and
    project filters across CLI, API and web. Measure peak memory on a large log.
-   Epoch CSV uses a temporary buffer for column discovery. Parquet epoch exports
-   use bounded batches and a shared schema. Measure peak memory separately for
-   wide histories with many distinct metrics.
+   Epoch CSV uses a temporary buffer for column discovery. Parquet exports use
+   one schema and up to 4,096 rows per group. For wide tables the writer targets
+   131,072 cells per group, with at least one row. A metric added in the last
+   epoch counts toward the width of every group. Larger exports use a temporary
+   file next to the destination. This reduces peak memory at the cost of extra
+   disk space and conversion time. Recheck timing and memory with real histories.
 3. **Recover verified 3.12 fixes.** Recheck desktop shutdown and resume races
    from #88 first. Run GPU sharding on real hardware before claiming support
    has been validated there. Then test GGUF output against reference predictions

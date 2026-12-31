@@ -4,8 +4,8 @@
 
 - CSV and Parquet epoch exports preserve run IDs, names and epoch numbers when
   a metric shares the same name. Conflicting metrics gain a `metric.` prefix.
-- Long Parquet run and epoch exports use batches of 4,096 rows and preserve columns
-  that first appear later in training.
+- Parquet run and epoch exports use smaller batches for wide tables to reduce
+  memory use. They preserve columns that first appear later in training.
 - Run history retries brief Windows file locks. A persistent write failure
   reports a failed run instead of leaving a sweep waiting indefinitely.
   Resume files remain available if the final summary cannot be saved.
